@@ -2,6 +2,31 @@
 
 Notable changes to Remarc. The [GitHub Releases page](https://github.com/handsomeliuyang/Remarc/releases) is the authoritative list going forward.
 
+## 1.2.48 - 2026-12-01
+
+### 新增
+
+- 将「常驻」更名为「常用」（Snippets），且不再随批量「复制并开始」一并复制 ([1af6083](https://github.com/handsomeliuyang/JotBaton/commit/1af608371d3299dfd23a9aca01778642b6ffb687))
+- 评论列表拆分为「任务」与「常用」两种模式，支持按需切换查看 ([8413d58](https://github.com/handsomeliuyang/JotBaton/commit/8413d5899581b60c4327b425a9a72a389dd7b028))
+- 「常用」卡片常驻显示「复制」按钮，方便直接复制使用 ([27d9362](https://github.com/handsomeliuyang/JotBaton/commit/27d9362a7f2d3d08560b219ed24a1dd133d69204))
+
+### 修复
+
+- 新增或恢复任务评论时自动切回「任务」模式，恢复「常用」卡片时则保持停留在「常用」模式 ([c3000b7](https://github.com/handsomeliuyang/JotBaton/commit/c3000b74b804531caf6ea37bb643ad8bfded27bf), [69b080b](https://github.com/handsomeliuyang/JotBaton/commit/69b080b0c83ddd773072e86e6c1122428302d057))
+- 「常用」模式下隐藏批量的「全部完成」与「全部删除」操作 ([5b82cc9](https://github.com/handsomeliuyang/JotBaton/commit/5b82cc97992aff796323d9533d297ffaa78e4990))
+- 顶栏较窄时使用 `ViewThatFits` 自动折叠「常用」切换按钮的文字标签 ([106e4f3](https://github.com/handsomeliuyang/JotBaton/commit/106e4f34e0b15998ca24e0efb5753aaa5b136804))
+- 优化默认「待处理/进行中」筛选无结果时的空状态提示文案 ([28c04a1](https://github.com/handsomeliuyang/JotBaton/commit/28c04a1ded0f350591cb2fc5e0b6e919e7b6622b))
+- 修复在「常用」模式下搜索时未显示任务底栏的问题 ([73ae686](https://github.com/handsomeliuyang/JotBaton/commit/73ae6868f27c95d6c3ab0789a232d252d169cfcb))
+
+### 其他变更
+
+- 更新 README 与文档中关于「常用」（Snippets）的说明 ([911fddb](https://github.com/handsomeliuyang/JotBaton/commit/911fddb8c02662ede769681c561bc5a80f81e397))
+- 精简列表页状态筛选视图代码并复用列表模型 ([c2a4baf](https://github.com/handsomeliuyang/JotBaton/commit/c2a4baf38644fc25ae7421b1a49b6d775cd09ab7))
+
+[完整变更](https://github.com/handsomeliuyang/JotBaton/compare/v1.2.47...v1.2.48)
+
+<!-- remarc-release: {"base_tag": "v1.2.47", "build": "67", "source_sha": "69b080b0c83ddd773072e86e6c1122428302d057"} -->
+
 ## 1.2.47 - 2026-11-27
 
 ### 新增
