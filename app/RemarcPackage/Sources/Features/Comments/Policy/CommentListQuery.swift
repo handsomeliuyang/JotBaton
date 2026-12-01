@@ -237,6 +237,25 @@ public enum CommentListQuery {
         }
     }
 
+    /// Returns true when Snippets mode should yield back to Tasks because a new
+    /// non-snippet comment appeared in the same session or a comment was restored
+    /// from History. Switching sessions keeps the current mode.
+    public static func shouldReturnToTasks(
+        mode: CommentListMode,
+        previousSessionID: UUID?,
+        currentSessionID: UUID?,
+        previousCommentIDs: Set<UUID>,
+        currentComments: [Comment],
+        restoredCommentID: UUID? = nil
+    ) -> Bool {
+        guard mode == .snippets else { return false }
+        if restoredCommentID != nil { return true }
+        guard let previousSessionID, previousSessionID == currentSessionID else { return false }
+        return currentComments.contains { comment in
+            !previousCommentIDs.contains(comment.id) && comment.status != .reusable
+        }
+    }
+
     /// Groups comments by session in the given session order, dropping empty groups.
     public static func grouped(_ comments: [Comment], sessions: [Session]) -> [CommentGroup] {
         let bySession = Dictionary(grouping: comments, by: \.sessionID)

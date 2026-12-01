@@ -290,6 +290,80 @@ struct CommentListQueryTests {
         #expect(groups.last?.comments.count == 2)
     }
 
+    @Test("Snippets mode returns to Tasks on new non-snippet comments or restored items, but stays on session switches")
+    func shouldReturnToTasksFromSnippetsMode() {
+        let sessionA = UUID(), sessionB = UUID()
+        let existingSnippet = comment("s1", status: .reusable, session: sessionA)
+        let newTask = comment("o1", status: .open, session: sessionA)
+        let newSnippet = comment("s2", status: .reusable, session: sessionA)
+        let otherSessionTask = comment("b1", status: .open, session: sessionB)
+
+        // New non-snippet comment in the same session switches back to Tasks.
+        #expect(CommentListQuery.shouldReturnToTasks(
+            mode: .snippets,
+            previousSessionID: sessionA,
+            currentSessionID: sessionA,
+            previousCommentIDs: [existingSnippet.id],
+            currentComments: [existingSnippet, newTask]
+        ))
+
+        // New snippet in the same session stays in Snippets mode.
+        #expect(!CommentListQuery.shouldReturnToTasks(
+            mode: .snippets,
+            previousSessionID: sessionA,
+            currentSessionID: sessionA,
+            previousCommentIDs: [existingSnippet.id],
+            currentComments: [existingSnippet, newSnippet]
+        ))
+
+        // Deleting or keeping the same IDs stays in Snippets mode.
+        #expect(!CommentListQuery.shouldReturnToTasks(
+            mode: .snippets,
+            previousSessionID: sessionA,
+            currentSessionID: sessionA,
+            previousCommentIDs: [existingSnippet.id, newTask.id],
+            currentComments: [existingSnippet]
+        ))
+
+        // Switching sessions keeps Snippets mode even when the target session has tasks.
+        #expect(!CommentListQuery.shouldReturnToTasks(
+            mode: .snippets,
+            previousSessionID: sessionA,
+            currentSessionID: sessionB,
+            previousCommentIDs: [existingSnippet.id],
+            currentComments: [otherSessionTask]
+        ))
+
+        // Initial load without a previous session stays in Snippets mode.
+        #expect(!CommentListQuery.shouldReturnToTasks(
+            mode: .snippets,
+            previousSessionID: nil,
+            currentSessionID: sessionA,
+            previousCommentIDs: [],
+            currentComments: [newTask]
+        ))
+
+        // Restoring a comment from History switches back to Tasks.
+        #expect(CommentListQuery.shouldReturnToTasks(
+            mode: .snippets,
+            previousSessionID: sessionA,
+            currentSessionID: sessionA,
+            previousCommentIDs: [existingSnippet.id],
+            currentComments: [existingSnippet],
+            restoredCommentID: newTask.id
+        ))
+
+        // Already in Tasks mode is always a no-op.
+        #expect(!CommentListQuery.shouldReturnToTasks(
+            mode: .tasks,
+            previousSessionID: sessionA,
+            currentSessionID: sessionA,
+            previousCommentIDs: [existingSnippet.id],
+            currentComments: [existingSnippet, newTask],
+            restoredCommentID: newTask.id
+        ))
+    }
+
     @Test("Sorting honours the newest-first toggle")
     func sorting() {
         let older = comment("old", createdAt: Date(timeIntervalSince1970: 1))

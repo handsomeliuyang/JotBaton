@@ -44,6 +44,7 @@ struct PopoverContentView: View {
     /// Selected task status chips, comma-separated; empty migrates to the default task selection.
     @AppStorage("commentListStatusFilters") private var statusFilterStorage = ""
     @AppStorage("commentListMode") private var listModeStorage = CommentListMode.tasks.rawValue
+    @State private var observedCommentSnapshot: SessionCommentSnapshot?
     @State private var searchHiddenAt: Date?
     @State private var keyboardScrollTarget: UUID?
     @FocusState private var isSearchFieldFocused: Bool
@@ -72,6 +73,18 @@ struct PopoverContentView: View {
 
     private enum HistoryTab: String {
         case comments, sessions
+    }
+
+    private struct SessionCommentSnapshot: Equatable {
+        let sessionID: UUID?
+        let commentIDs: Set<UUID>
+    }
+
+    private var currentCommentSnapshot: SessionCommentSnapshot {
+        SessionCommentSnapshot(
+            sessionID: persistence.appState.activeSessionID,
+            commentIDs: Set(persistence.activeComments.map(\.id))
+        )
     }
 
     // MARK: - Computed Comments
@@ -190,6 +203,34 @@ struct PopoverContentView: View {
                 historySearchText = ""
                 isHistorySearching = false
                 historyTab = .comments
+            }
+        }
+        .onAppear {
+            observedCommentSnapshot = currentCommentSnapshot
+        }
+        .onRemarcChange(of: currentCommentSnapshot) { snapshot in
+            defer { observedCommentSnapshot = snapshot }
+            guard let previous = observedCommentSnapshot else { return }
+            if CommentListQuery.shouldReturnToTasks(
+                mode: listMode,
+                previousSessionID: previous.sessionID,
+                currentSessionID: snapshot.sessionID,
+                previousCommentIDs: previous.commentIDs,
+                currentComments: persistence.activeComments
+            ) {
+                setListMode(.tasks)
+            }
+        }
+        .onRemarcChange(of: restoredCommentID) { restoredID in
+            if CommentListQuery.shouldReturnToTasks(
+                mode: listMode,
+                previousSessionID: observedCommentSnapshot?.sessionID,
+                currentSessionID: persistence.appState.activeSessionID,
+                previousCommentIDs: observedCommentSnapshot?.commentIDs ?? [],
+                currentComments: persistence.activeComments,
+                restoredCommentID: restoredID
+            ) {
+                setListMode(.tasks)
             }
         }
         .onRemarcChange(of: persistence.appState.activeSessionID) { _ in
