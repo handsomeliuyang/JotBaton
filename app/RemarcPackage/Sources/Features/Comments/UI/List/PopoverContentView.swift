@@ -124,14 +124,15 @@ struct PopoverContentView: View {
     }
 
     /// Match the displayed IDs while preserving the existing chronological export order.
-    private var visibleActionComments: [Comment] {
-        let visibleIDs = Set(listModel.comments.map(\.id))
+    private func visibleActionComments(for model: ListModel) -> [Comment] {
+        let visibleIDs = Set(model.comments.map(\.id))
         return persistence.activeComments.filter { visibleIDs.contains($0.id) }
     }
 
     // MARK: - Body
 
     var body: some View {
+        let model = listModel
         ZStack(alignment: .top) {
             // Gradient fills the full panel area supplied by the hosting view.
             // ignoresSafeArea lets it extend behind the titlebar in detached mode.
@@ -153,7 +154,7 @@ struct PopoverContentView: View {
                     .fill(Color.remarcHairline(for: colorScheme))
                     .frame(width: WorkspaceMetrics.paneDividerWidth)
 
-                commentPane
+                commentPane(model: model)
                     .frame(minWidth: WorkspaceMetrics.commentPaneWidth,
                            maxWidth: fillWidth ? .infinity : WorkspaceMetrics.commentPaneWidth)
                     .accessibilityElement(children: .contain)
@@ -187,7 +188,7 @@ struct PopoverContentView: View {
         // Material background, rounded corners, and shadow provided by
         // NSVisualEffectView + maskImage in MenuBarPopoverController
         .remarcArrowKeys { direction in
-            moveFocus(direction: direction)
+            moveFocus(direction: direction, in: model)
         }
         .onRemarcChange(of: popoverController.isVisible) { visible in
             if visible {
@@ -241,7 +242,7 @@ struct PopoverContentView: View {
 
     /// All comment/history controls keep the original pane width; session
     /// navigation takes its own additional space on the leading side.
-    private var commentPane: some View {
+    private func commentPane(model: ListModel) -> some View {
         VStack(spacing: 0) {
             if showingHistory {
                 if isHistorySearching {
@@ -256,7 +257,6 @@ struct PopoverContentView: View {
                     CommentHistoryView(showingHistory: $showingHistory, restoredCommentID: $restoredCommentID, searchText: $historySearchText, sortNewestFirst: $historySortNewestFirst)
                 }
             } else {
-                let model = listModel
                 if isSearching {
                     searchHeader(model: model)
                 } else {
@@ -283,7 +283,7 @@ struct PopoverContentView: View {
                 }
             }
             Divider()
-            footer
+            footer(model: model)
         }
         .background(searchShortcut)
     }
@@ -326,54 +326,45 @@ struct PopoverContentView: View {
 
     @ViewBuilder
     private func statusFilterGroup(counts: [CommentStatusFilter: Int]) -> some View {
-        let trayBackground = RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(Color.remarcNeutralFill(for: colorScheme))
+        let isTasks = listMode == .tasks
+        let chips = HStack(spacing: 2) {
+            ForEach(CommentStatusFilter.displayOrder, id: \.self) { filter in
+                StatusFilterChip(
+                    filter: filter,
+                    count: counts[filter] ?? 0,
+                    isSelected: statusFilters.contains(filter),
+                    colorScheme: colorScheme,
+                    isInteractive: isTasks
+                ) {
+                    let additive = NSEvent.modifierFlags.contains(.command)
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        pressStatusFilter(filter, additive: additive)
+                    }
+                }
+            }
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.remarcNeutralFill(for: colorScheme))
+        )
 
-        if listMode == .snippets {
+        if isTasks {
+            chips
+        } else {
             Button {
                 withAnimation(.easeInOut(duration: 0.15)) {
                     setListMode(.tasks)
                 }
             } label: {
-                HStack(spacing: 2) {
-                    ForEach(CommentStatusFilter.displayOrder, id: \.self) { filter in
-                        StatusFilterChip(
-                            filter: filter,
-                            count: counts[filter] ?? 0,
-                            isSelected: statusFilters.contains(filter),
-                            colorScheme: colorScheme,
-                            isInteractive: false
-                        )
-                    }
-                }
-                .padding(2)
-                .background(trayBackground)
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                chips
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             .buttonStyle(.plain)
             .opacity(0.5)
             .help(L10n.tr("Back to tasks"))
             .accessibilityLabel(L10n.tr("Back to tasks"))
             .accessibilityIdentifier("remarc.comments.tasks.back")
-        } else {
-            HStack(spacing: 2) {
-                ForEach(CommentStatusFilter.displayOrder, id: \.self) { filter in
-                    StatusFilterChip(
-                        filter: filter,
-                        count: counts[filter] ?? 0,
-                        isSelected: statusFilters.contains(filter),
-                        colorScheme: colorScheme
-                    ) {
-                        let additive = NSEvent.modifierFlags.contains(.command)
-                        withAnimation(.easeInOut(duration: 0.15)) {
-                            pressStatusFilter(filter, additive: additive)
-                        }
-                    }
-                    .help(L10n.tr("\(filter.title): \(filter.help). Click to show only this; click again to restore the default; ⌘-click to combine"))
-                }
-            }
-            .padding(2)
-            .background(trayBackground)
         }
     }
 
@@ -548,7 +539,9 @@ struct PopoverContentView: View {
                 onClose: closeSearch,
                 onSubmit: { openSelectedComment(in: model) }
             )
-                .modifier(SearchFieldArrowKeys(onMove: moveFocus(direction:)))
+                .modifier(SearchFieldArrowKeys(onMove: { direction in
+                    moveFocus(direction: direction, in: model)
+                }))
 
             creationButtons
         }
@@ -723,8 +716,8 @@ struct PopoverContentView: View {
         !hasComments || isSearching || showingHistory || persistence.taskCompletionInFlight
     }
 
-    private var footer: some View {
-        let comments = visibleActionComments
+    private func footer(model: ListModel) -> some View {
+        let comments = visibleActionComments(for: model)
         let visibleActionsDisabled = sessionActionsDisabled || comments.isEmpty
         let startCount = comments.filter { $0.status == .open }.count
         let inProgressTaskCount = comments.filter { $0.status == .inProgress }.count
@@ -748,7 +741,7 @@ struct PopoverContentView: View {
                     .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28, alignment: .leading)
             } else {
                 primaryFooterButton(icon: "doc.on.doc", title: L10n.tr("Copy All")) {
-                    copyAll()
+                    copyAll(comments: comments)
                 }
                 .help(L10n.tr("Copy all visible comments"))
                 .disabled(visibleActionsDisabled)
@@ -756,7 +749,7 @@ struct PopoverContentView: View {
 
                 primaryFooterButton(icon: "play.fill", title: startAccessibilityLabel,
                                     count: startBadgeCount, prominent: true) {
-                    copyAllAndStartDevelopment()
+                    copyAllAndStartDevelopment(comments: comments)
                 }
                 .help(startCount > 0
                       ? L10n.tr("Copy visible Open and In Progress comments; set \(startCount) Open to In Progress and keep comments")
@@ -768,7 +761,7 @@ struct PopoverContentView: View {
                                     count: completeBadgeCount,
                                     isWorking: persistence.taskCompletionInFlight,
                                     tint: Color.remarcWarning(for: colorScheme)) {
-                    let ids = Set(visibleActionComments.filter { $0.status == .inProgress }.map(\.id))
+                    let ids = Set(comments.filter { $0.status == .inProgress }.map(\.id))
                     completeTasks(scope: .inProgress, commentIDs: ids)
                 }
                 .padding(.leading, 6)
@@ -1091,9 +1084,8 @@ struct PopoverContentView: View {
 
     // MARK: - Actions
 
-    private func copyAll() {
+    private func copyAll(comments: [Comment]) {
         guard let session = persistence.activeSession else { return }
-        let comments = visibleActionComments
         guard !comments.isEmpty else { return }
         guard let receipt = ExportManager.shared.copySessionToClipboard(
             session,
@@ -1107,8 +1099,7 @@ struct PopoverContentView: View {
         presentPostExportAction(for: receipt)
     }
 
-    private func copyAllAndStartDevelopment() {
-        let comments = visibleActionComments
+    private func copyAllAndStartDevelopment(comments: [Comment]) {
         let hasPendingComments = comments.contains { $0.status == .open }
         guard let session = persistence.activeSession,
               let receipt = ExportManager.shared.copySessionAndStartDevelopment(
@@ -1176,8 +1167,8 @@ struct PopoverContentView: View {
 
     // MARK: - Keyboard Navigation
 
-    private func moveFocus(direction: Int) {
-        let list = listModel.comments
+    private func moveFocus(direction: Int, in model: ListModel) {
+        let list = model.comments
         guard !list.isEmpty else { return }
         if let current = focusedCommentID,
            let idx = list.firstIndex(where: { $0.id == current }) {
@@ -1313,6 +1304,7 @@ private struct StatusFilterChip: View {
                 chipContent
             }
             .buttonStyle(.plain)
+            .help(L10n.tr("\(filter.title): \(filter.help). Click to show only this; click again to restore the default; ⌘-click to combine"))
             .accessibilityLabel(Text(L10n.tr("\(filter.title), \(count) comments")))
             .accessibilityAddTraits(isSelected ? .isSelected : [])
             .onHover { isHovered = $0 }
