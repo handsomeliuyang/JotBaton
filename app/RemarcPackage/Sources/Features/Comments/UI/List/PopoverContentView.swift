@@ -687,8 +687,13 @@ struct PopoverContentView: View {
 
     private var emptyFilterMessage: String {
         let selection = statusFilters
-        if searchTerms.isEmpty, selection.count == 1, let only = selection.first {
-            return only.emptyStateTitle
+        if searchTerms.isEmpty {
+            if selection.count == 1, let only = selection.first {
+                return only.emptyStateTitle
+            }
+            if selection == CommentStatusFilter.taskDefault {
+                return L10n.tr("No open or in-progress tasks in this session")
+            }
         }
         return L10n.tr("No matching comments")
     }

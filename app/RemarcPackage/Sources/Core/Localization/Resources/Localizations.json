@@ -507,6 +507,7 @@
   "No in-progress comments": "没有进行中的评论",
   "No matching comments": "没有匹配的评论",
   "No open comments": "没有待处理评论",
+  "No open or in-progress tasks in this session": "这个会话没有待处理或进行中的任务",
   "No published GitHub release is available.": "GitHub 上暂无已发布的正式版本。",
   "No region is selected": "尚未选择区域",
   "No resolved comments": "没有已完成评论",
