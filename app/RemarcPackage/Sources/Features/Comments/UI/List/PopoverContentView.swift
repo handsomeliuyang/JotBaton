@@ -739,7 +739,7 @@ struct PopoverContentView: View {
                ? L10n.tr("Complete visible in-progress tasks (\(inProgressTaskCount))")
                : L10n.tr("Complete in-progress tasks"))
         return HStack(spacing: 6) {
-            if listMode == .snippets && !showingHistory {
+            if listMode == .snippets && !showingHistory && !isSearching {
                 Text(L10n.tr("Click Copy on a card to use it; its status stays the same"))
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
