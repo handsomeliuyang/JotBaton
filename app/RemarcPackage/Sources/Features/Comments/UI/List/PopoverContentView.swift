@@ -1336,29 +1336,10 @@ private struct SnippetsModeButton: View {
         let selectedFill = Color.remarcInfoButtonFill(for: colorScheme)
 
         Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: CommentStatus.reusable.iconName)
-                    .font(.system(size: 10.5, weight: .semibold))
-                Text(L10n.tr("Snippets"))
-                    .font(.system(size: 11, weight: .medium))
-                Text("\(count)")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
+            ViewThatFits(in: .horizontal) {
+                pillLabel(showTitle: true, infoColor: infoColor, selectedFill: selectedFill)
+                pillLabel(showTitle: false, infoColor: infoColor, selectedFill: selectedFill)
             }
-            .foregroundStyle(isSelected ? Color.white : infoColor)
-            .lineLimit(1)
-            .fixedSize()
-            .padding(.horizontal, 8)
-            .frame(minHeight: 26)
-            .background(
-                Capsule()
-                    .fill(isSelected ? selectedFill : infoColor.opacity(isHovered ? 0.18 : 0.10))
-                    .overlay {
-                        Capsule()
-                            .fill(Color.white.opacity(isSelected && isHovered ? 0.04 : 0))
-                    }
-            )
-            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .help(isSelected
@@ -1370,6 +1351,34 @@ private struct SnippetsModeButton: View {
         .onHover { isHovered = $0 }
         .animation(.easeInOut(duration: 0.15), value: isHovered)
         .animation(.easeInOut(duration: 0.15), value: isSelected)
+    }
+
+    private func pillLabel(showTitle: Bool, infoColor: Color, selectedFill: Color) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: CommentStatus.reusable.iconName)
+                .font(.system(size: 10.5, weight: .semibold))
+            if showTitle {
+                Text(L10n.tr("Snippets"))
+                    .font(.system(size: 11, weight: .medium))
+            }
+            Text("\(count)")
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+        }
+        .foregroundStyle(isSelected ? Color.white : infoColor)
+        .lineLimit(1)
+        .fixedSize()
+        .padding(.horizontal, 8)
+        .frame(minHeight: 26)
+        .background(
+            Capsule()
+                .fill(isSelected ? selectedFill : infoColor.opacity(isHovered ? 0.18 : 0.10))
+                .overlay {
+                    Capsule()
+                        .fill(Color.white.opacity(isSelected && isHovered ? 0.04 : 0))
+                }
+        )
+        .contentShape(Capsule())
     }
 }
 
