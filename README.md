@@ -51,7 +51,7 @@ Group comments into [sessions](https://docs.remarc.app/basics/sessions/) by revi
 
 #### Statuses close the loop
 
-Each comment can be Open, Reusable, In-Progress, On Hold, or Resolved. Reusable prompts join every Copy and Start without changing status and stay in the list when tasks are batch completed or exports are cleared. Change their status manually when you no longer need them. Deleted comments go to searchable [History](https://docs.remarc.app/basics/statuses-and-history/) instead of disappearing.
+Each comment can be Open, Snippet, In-Progress, On Hold, or Resolved. Snippets live in their own list mode for prompts or checklists you reuse often: copy one directly from its card whenever needed without changing its status, and it stays out of bulk Copy and Start, batch completion, and export cleanup. Change its status manually when you no longer need it. Deleted comments go to searchable [History](https://docs.remarc.app/basics/statuses-and-history/) instead of disappearing.
 
 #### Copy or export the handoff
 
