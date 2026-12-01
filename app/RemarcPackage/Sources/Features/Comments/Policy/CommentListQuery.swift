@@ -1,24 +1,31 @@
 import CoreLocalization
 import Foundation
 
-/// Status buckets offered by the comment list filter bar. The chips toggle
-/// independently; with none selected every retained status is shown, including
-/// completions awaiting their configured move to History. Reusable context joins
-/// every handoff without entering the ordinary task completion cycle.
+/// List display mode: task workflow or reusable Snippets.
+public enum CommentListMode: String, Sendable {
+    case tasks, snippets
+}
+
+/// Status buckets offered by the task list filter bar. Plain clicks solo a bucket
+/// (clicking the soloed one restores `taskDefault`); additive clicks combine buckets
+/// and fall back to `taskDefault` when emptied. Snippets have their own list mode.
 public enum CommentStatusFilter: String, CaseIterable, Sendable {
     case open
     case reusable = "handedOff"
     case inProgress
     case deferred
 
-    /// UI display order matching the left-to-right footer workflow (Start -> Complete).
+    /// UI display order for the task list filter bar.
     /// Kept separate from `allCases` so persisted filter storage stays unchanged.
-    public static let displayOrder: [CommentStatusFilter] = [.open, .inProgress, .reusable, .deferred]
+    public static let displayOrder: [CommentStatusFilter] = [.open, .inProgress, .deferred]
+
+    /// Default selection in Tasks mode; selection is never empty.
+    public static let taskDefault: Set<CommentStatusFilter> = [.open, .inProgress]
 
     public var title: String {
         switch self {
         case .open: return L10n.tr("Open")
-        case .reusable: return L10n.tr("Reusable")
+        case .reusable: return L10n.tr("Snippets")
         case .inProgress: return L10n.tr("In Progress")
         case .deferred: return L10n.tr("On Hold")
         }
@@ -27,7 +34,7 @@ public enum CommentStatusFilter: String, CaseIterable, Sendable {
     public var help: String {
         switch self {
         case .open: return L10n.tr("Comments nobody has started on")
-        case .reusable: return L10n.tr("Included in every start; kept when completing tasks")
+        case .reusable: return L10n.tr("Copied text you reuse often")
         case .inProgress: return L10n.tr("Comments currently in development")
         case .deferred: return L10n.tr("Comments set aside and skipped when starting")
         }
@@ -37,7 +44,7 @@ public enum CommentStatusFilter: String, CaseIterable, Sendable {
     public var emptyStateTitle: String {
         switch self {
         case .open: return L10n.tr("No open comments")
-        case .reusable: return L10n.tr("No reusable comments")
+        case .reusable: return L10n.tr("No snippets in this session")
         case .inProgress: return L10n.tr("No in-progress comments")
         case .deferred: return L10n.tr("No comments on hold")
         }
@@ -57,6 +64,39 @@ public enum CommentStatusFilter: String, CaseIterable, Sendable {
         Set(storageValue.split(separator: ",").compactMap { CommentStatusFilter(rawValue: String($0)) })
     }
 
+    /// Stored selection for the task list: drops Snippets (they have their own mode) and never returns empty.
+    public static func taskSelection(from storageValue: String) -> Set<CommentStatusFilter> {
+        var parsed = selection(from: storageValue)
+        parsed.remove(.reusable)
+        return parsed.isEmpty ? taskDefault : parsed
+    }
+
+    /// Plain click solos a status (clicking the soloed one restores the default);
+    /// additive (⌘) click toggles it, falling back to the default when emptied.
+    public static func pressing(
+        _ filter: CommentStatusFilter,
+        in selection: Set<CommentStatusFilter>,
+        additive: Bool
+    ) -> Set<CommentStatusFilter> {
+        let base = selection.subtracting([.reusable])
+        guard filter != .reusable else {
+            return base.isEmpty ? taskDefault : base
+        }
+        if additive {
+            var updated = base
+            if updated.contains(filter) {
+                updated.remove(filter)
+            } else {
+                updated.insert(filter)
+            }
+            return updated.isEmpty ? taskDefault : updated
+        }
+        if base == [filter] {
+            return taskDefault
+        }
+        return [filter]
+    }
+
     public static func storageValue(of selection: Set<CommentStatusFilter>) -> String {
         allCases.filter { selection.contains($0) }.map(\.rawValue).joined(separator: ",")
     }
@@ -69,13 +109,28 @@ public enum CommentListQuery {
 
     /// The complete list after filtering, including cards outside the scroll viewport.
     /// Nonempty searches retain the existing behavior of looking across all statuses.
-    public static func visibleComments(in comments: [Comment], statuses: Set<CommentStatusFilter>,
-                                       terms: [String], sessionName: String?, newestFirst: Bool) -> [Comment] {
+    public static func visibleComments(
+        in comments: [Comment],
+        statuses: Set<CommentStatusFilter>,
+        mode: CommentListMode = .tasks,
+        terms: [String],
+        sessionName: String?,
+        newestFirst: Bool
+    ) -> [Comment] {
         let matched = sorted(
             comments.filter { matches($0, terms: terms, sessionName: sessionName) },
             newestFirst: newestFirst
         )
-        return unresolvedFirst(terms.isEmpty ? filtered(matched, statuses: statuses) : matched)
+        guard terms.isEmpty else {
+            return unresolvedFirst(matched)
+        }
+        switch mode {
+        case .snippets:
+            return matched.filter { $0.status == .reusable }
+        case .tasks:
+            let taskComments = matched.filter { $0.status != .reusable }
+            return taskOrder(filtered(taskComments, statuses: statuses))
+        }
     }
 
     /// Whitespace-separated terms. Every term must match some field.
@@ -139,6 +194,15 @@ public enum CommentListQuery {
             + comments.filter { $0.status == .resolved }
     }
 
+    /// Task list order: in progress, open, on hold, then resolved; keep each group's order.
+    public static func taskOrder(_ comments: [Comment]) -> [Comment] {
+        comments.filter { $0.status == .inProgress }
+            + comments.filter { $0.status == .open }
+            + comments.filter { $0.status == .deferred }
+            + comments.filter { $0.status == .resolved }
+            + comments.filter { $0.status == .reusable }
+    }
+
     public static func sorted(_ comments: [Comment], newestFirst: Bool) -> [Comment] {
         comments.sorted { newestFirst ? $0.createdAt > $1.createdAt : $0.createdAt < $1.createdAt }
     }
@@ -153,11 +217,22 @@ public enum CommentListQuery {
         return counts
     }
 
-    /// Sidebar counts use the same status selection as the cards, across all sessions.
-    /// An empty selection counts every retained status, including resolved comments.
-    public static func countsBySession(of comments: [Comment], statuses: Set<CommentStatusFilter>) -> [UUID: Int] {
+    /// Sidebar counts follow the active list mode across all sessions:
+    /// Snippets mode counts Snippets; Tasks mode counts retained non-snippet comments matching `statuses`.
+    public static func countsBySession(
+        of comments: [Comment],
+        statuses: Set<CommentStatusFilter>,
+        mode: CommentListMode = .tasks
+    ) -> [UUID: Int] {
         let retained = comments.filter { !$0.isDeleted }
-        return filtered(retained, statuses: statuses).reduce(into: [:]) { counts, comment in
+        let scoped: [Comment]
+        switch mode {
+        case .snippets:
+            scoped = retained.filter { $0.status == .reusable }
+        case .tasks:
+            scoped = filtered(retained.filter { $0.status != .reusable }, statuses: statuses)
+        }
+        return scoped.reduce(into: [:]) { counts, comment in
             counts[comment.sessionID, default: 0] += 1
         }
     }

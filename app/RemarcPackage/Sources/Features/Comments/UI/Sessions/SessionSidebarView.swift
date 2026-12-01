@@ -10,6 +10,7 @@ import SwiftUI
 /// Permanent session navigation beside the original-width comment pane.
 struct SessionSidebarView: View {
     var statusFilters: Set<CommentStatusFilter> = []
+    var mode: CommentListMode = .tasks
     var onSelect: () -> Void = {}
     @ObservedObject private var localization = LocalizationManager.shared
     @ObservedObject private var persistence = AppServices.shared.comments
@@ -36,7 +37,7 @@ struct SessionSidebarView: View {
     }
 
     var body: some View {
-        let counts = CommentListQuery.countsBySession(of: persistence.allComments, statuses: statusFilters)
+        let counts = CommentListQuery.countsBySession(of: persistence.allComments, statuses: statusFilters, mode: mode)
         VStack(spacing: 0) {
             searchHeader
 

@@ -183,7 +183,7 @@ struct RequirementCopyTests {
         let selections: [Set<CommentStatusFilter>] = [[.open, .inProgress], [.deferred], []]
         for selection in selections {
             let visible = CommentListQuery.visibleComments(in: comments, statuses: selection,
-                terms: [], sessionName: session.name, newestFirst: true)
+                mode: .tasks, terms: [], sessionName: session.name, newestFirst: true)
             let clipboard = TestTextClipboard()
             let copied = try #require(ExportManager.shared.copySessionToClipboard(
                 session, comments: visible, format: .markdown, to: clipboard))
