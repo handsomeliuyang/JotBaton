@@ -90,6 +90,32 @@ package extension Color {
         Color(red: 0.588, green: 0.353, blue: 0.486)           // #965A7C
     }
 
+    // MARK: - Snippets
+
+    public static func remarcSnippet(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color(red: 0.486, green: 0.769, blue: 0.949)   // #7CC4F2
+            : Color(red: 0.114, green: 0.416, blue: 0.647)   // #1D6AA5
+    }
+
+    public static func remarcSnippetSoftFill(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color(red: 0.106, green: 0.204, blue: 0.278)   // #1B3447
+            : Color(red: 0.886, green: 0.933, blue: 0.973)   // #E2EEF8
+    }
+
+    public static func remarcSnippetSoftFillHover(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color(red: 0.133, green: 0.251, blue: 0.349)   // #224059
+            : Color(red: 0.827, green: 0.894, blue: 0.957)   // #D3E4F4
+    }
+
+    public static func remarcSnippetButtonFill(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color(red: 0.169, green: 0.498, blue: 0.749)   // #2B7FBF
+            : Color(red: 0.114, green: 0.416, blue: 0.647)   // #1D6AA5
+    }
+
     // MARK: - Raw Brand Tints (for animated effects, gradients, etc.)
 
     /// Raw brand indigo — use `remarcPrimary` for standard UI elements.
@@ -110,6 +136,69 @@ package extension Color {
         colorScheme == .dark
             ? Color.white.opacity(hovered ? 0.11 : 0.08)
             : Color.white.opacity(hovered ? 0.75 : 0.6)
+    }
+
+    /// Comment card background: crisp near-white in light mode, translucent lift in dark mode.
+    public static func remarcCommentCardSurface(for colorScheme: ColorScheme, hovered: Bool = false) -> Color {
+        colorScheme == .dark
+            ? Color.white.opacity(hovered ? 0.11 : 0.08)
+            : Color.white.opacity(hovered ? 1.0 : 0.92)
+    }
+
+    /// Neutral panel base tinted over the visual effect material.
+    public static func remarcPanelBase(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color(red: 0.118, green: 0.122, blue: 0.141).opacity(0.86)   // #1E1F24
+            : Color(red: 0.953, green: 0.957, blue: 0.973).opacity(0.86)   // #F3F4F8
+    }
+
+    /// Solid-tinted session sidebar background, one step deeper than the comment pane.
+    public static func remarcSidebarPanel(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color(red: 0.094, green: 0.098, blue: 0.114).opacity(0.92)   // #18191D
+            : Color(red: 0.925, green: 0.929, blue: 0.945).opacity(0.92)   // #ECEDF1
+    }
+
+    /// Selected session row fill.
+    public static func remarcSidebarSelection(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color(red: 0.180, green: 0.192, blue: 0.314)   // #2E3150
+            : Color(red: 0.863, green: 0.875, blue: 0.969)   // #DCDFF7
+    }
+
+    /// Selected session row label and icon color.
+    public static func remarcSidebarSelectionText(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color(red: 0.780, green: 0.816, blue: 0.996)   // #C7D0FE
+            : Color(red: 0.212, green: 0.251, blue: 0.722)   // #3640B8
+    }
+
+    /// Unselected session row hover fill.
+    public static func remarcSidebarHover(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color.white.opacity(0.06)
+            : Color(red: 0.890, green: 0.898, blue: 0.922)   // #E3E5EB
+    }
+
+    /// Resting fill for sidebar search field, new-session button, and unselected count badges.
+    public static func remarcSidebarControlFill(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color(red: 0.165, green: 0.173, blue: 0.200)   // #2A2C33
+            : Color(red: 0.882, green: 0.890, blue: 0.914)   // #E1E3E9
+    }
+
+    /// Text color for unselected sidebar count badges.
+    public static func remarcSidebarBadgeText(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color(red: 0.663, green: 0.678, blue: 0.729)   // #A9ADBA
+            : Color(red: 0.353, green: 0.369, blue: 0.431)   // #5A5E6E
+    }
+
+    /// Tray background behind the header status filter chips.
+    public static func remarcFilterTray(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color(red: 0.165, green: 0.173, blue: 0.200)   // #2A2C33
+            : Color(red: 0.894, green: 0.902, blue: 0.925)   // #E4E6EC
     }
 
     public static func remarcSyncBorder(for colorScheme: ColorScheme) -> Color {
@@ -227,7 +316,7 @@ package extension Color {
     /// Kept faint: the material stays neutral and the brand is only a tint.
     @ViewBuilder
     public static func remarcBackgroundGradient(for colorScheme: ColorScheme) -> some View {
-        let base = colorScheme == .dark ? Color.black.opacity(0.30) : Color.white.opacity(0.18)
+        let base = remarcPanelBase(for: colorScheme)
         let op = colorScheme == .dark ? 0.07 : 0.05
 
         base

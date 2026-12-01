@@ -93,7 +93,7 @@ struct SessionSidebarView: View {
         }
         .frame(width: WorkspaceMetrics.sessionSidebarWidth)
         .frame(maxHeight: .infinity)
-        .background(Color.remarcSidebarSurface(for: colorScheme))
+        .background(Color.remarcSidebarPanel(for: colorScheme))
         .onRemarcChange(of: isSearchFocused) { focused in
             if focused { popoverController.makeKey() }
         }
@@ -129,7 +129,7 @@ struct SessionSidebarView: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.remarcNeutralFill(for: colorScheme)))
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.remarcSidebarControlFill(for: colorScheme)))
             .accessibilityIdentifier("remarc.sessions.search")
 
             newSessionButton
@@ -325,9 +325,10 @@ private struct SessionSidebarRow<MenuContent: View>: View {
 
     var body: some View {
         let brandColor = Color.remarcPrimary(for: colorScheme)
+        let selectionTextColor = Color.remarcSidebarSelectionText(for: colorScheme)
         Button(action: handleClick) {
             HStack(spacing: 4) {
-                leadingIcon(brandColor: brandColor)
+                leadingIcon(selectionTextColor: selectionTextColor)
 
                 // Let the title draw at its natural width, then clip inside
                 // the space left by the icon and count without an ellipsis.
@@ -343,7 +344,7 @@ private struct SessionSidebarRow<MenuContent: View>: View {
 
                 countBadge
             }
-            .foregroundStyle(isActive ? brandColor : .primary.opacity(0.82))
+            .foregroundStyle(isActive ? selectionTextColor : .primary.opacity(0.82))
             .padding(.leading, 8)
             .padding(.trailing, 4)
             .frame(height: 28)
@@ -359,7 +360,9 @@ private struct SessionSidebarRow<MenuContent: View>: View {
         .accessibilityIdentifier("remarc.session.\(session.id.uuidString)")
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isActive ? brandColor.opacity(0.13) : Color.primary.opacity(isHovered ? 0.05 : 0))
+                .fill(isActive
+                    ? Color.remarcSidebarSelection(for: colorScheme)
+                    : (isHovered ? Color.remarcSidebarHover(for: colorScheme) : Color.clear))
         )
         .overlay(alignment: .leading) {
             if isActive {
@@ -381,7 +384,7 @@ private struct SessionSidebarRow<MenuContent: View>: View {
 
     /// Session icon with the pinned mark laid over its corner, so pinning
     /// costs the title no width.
-    private func leadingIcon(brandColor: Color) -> some View {
+    private func leadingIcon(selectionTextColor: Color) -> some View {
         Group {
             if session.isInbox {
                 Image(systemName: "tray")
@@ -392,7 +395,7 @@ private struct SessionSidebarRow<MenuContent: View>: View {
             } else {
             }
         }
-        .foregroundStyle(isActive ? brandColor : .secondary)
+        .foregroundStyle(isActive ? selectionTextColor : .secondary)
         .frame(width: 16, height: 16)
         .overlay(alignment: .bottomTrailing) {
             if session.isPinned && !session.isInbox {
@@ -415,13 +418,13 @@ private struct SessionSidebarRow<MenuContent: View>: View {
             .monospacedDigit()
             .foregroundStyle(commentCount == 0
                 ? AnyShapeStyle(.primary.opacity(0.28))
-                : isActive ? AnyShapeStyle(Color.white) : AnyShapeStyle(.primary.opacity(0.6)))
+                : isActive ? AnyShapeStyle(Color.white) : AnyShapeStyle(Color.remarcSidebarBadgeText(for: colorScheme)))
             .padding(.horizontal, 4)
             .frame(minWidth: 16, minHeight: 15)
             .background(
                 Capsule().fill(commentCount == 0
                     ? Color.clear
-                    : isActive ? Color.remarcButtonBase(for: colorScheme) : Color.remarcNeutralFill(for: colorScheme))
+                    : isActive ? Color.remarcButtonBase(for: colorScheme) : Color.remarcSidebarControlFill(for: colorScheme))
             )
             .fixedSize()
             .accessibilityHidden(true)
@@ -545,7 +548,7 @@ private struct NewSessionButton: View {
                 .frame(width: 22, height: 22)
                 .background(
                     Circle()
-                        .fill(effectiveHover ? brandColor.opacity(0.12) : Color.primary.opacity(0.05))
+                        .fill(effectiveHover ? brandColor.opacity(0.12) : Color.remarcSidebarControlFill(for: colorScheme))
                 )
                 .contentShape(Circle())
         }

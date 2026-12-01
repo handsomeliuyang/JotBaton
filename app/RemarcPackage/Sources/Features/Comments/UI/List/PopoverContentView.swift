@@ -346,7 +346,7 @@ struct PopoverContentView: View {
         .padding(2)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.remarcNeutralFill(for: colorScheme))
+                .fill(Color.remarcFilterTray(for: colorScheme))
         )
 
         if isTasks {
@@ -787,7 +787,7 @@ struct PopoverContentView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(Color.remarcSidebarSurface(for: colorScheme))
+        .background(Color.clear)
     }
 
     /// Search, history, sorting and the active session's bulk actions, grouped
@@ -1263,7 +1263,7 @@ private struct StatusFilterChip: View {
     private var selectedFill: Color {
         switch filter {
         case .open: return Color.remarcButtonBase(for: colorScheme)
-        case .reusable: return Color.remarcInfoButtonFill(for: colorScheme)
+        case .reusable: return Color.remarcSnippetButtonFill(for: colorScheme)
         case .inProgress: return Color.remarcWarningButtonFill(for: colorScheme)
         case .deferred: return Color.remarcDeferredButtonFill(for: colorScheme)
         }
@@ -1286,7 +1286,7 @@ private struct StatusFilterChip: View {
         .lineLimit(1)
         .fixedSize()
         .padding(.horizontal, 7)
-        .frame(minWidth: 36, minHeight: 24)
+        .frame(minWidth: 36, minHeight: 26)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(isSelected ? selectedFill : (effectiveHover ? Color.remarcNeutralFill(for: colorScheme) : Color.clear))
@@ -1329,13 +1329,13 @@ private struct SnippetsModeButton: View {
     @State private var isHovered = false
 
     var body: some View {
-        let infoColor = Color.remarcInfo(for: colorScheme)
-        let selectedFill = Color.remarcInfoButtonFill(for: colorScheme)
+        let snippetColor = Color.remarcSnippet(for: colorScheme)
+        let selectedFill = Color.remarcSnippetButtonFill(for: colorScheme)
 
         Button(action: action) {
             ViewThatFits(in: .horizontal) {
-                pillLabel(showTitle: true, infoColor: infoColor, selectedFill: selectedFill)
-                pillLabel(showTitle: false, infoColor: infoColor, selectedFill: selectedFill)
+                pillLabel(showTitle: true, snippetColor: snippetColor, selectedFill: selectedFill)
+                pillLabel(showTitle: false, snippetColor: snippetColor, selectedFill: selectedFill)
             }
         }
         .buttonStyle(.plain)
@@ -1350,8 +1350,12 @@ private struct SnippetsModeButton: View {
         .animation(.easeInOut(duration: 0.15), value: isSelected)
     }
 
-    private func pillLabel(showTitle: Bool, infoColor: Color, selectedFill: Color) -> some View {
-        HStack(spacing: 4) {
+    private func pillLabel(showTitle: Bool, snippetColor: Color, selectedFill: Color) -> some View {
+        let softFill = isHovered
+            ? Color.remarcSnippetSoftFillHover(for: colorScheme)
+            : Color.remarcSnippetSoftFill(for: colorScheme)
+
+        return HStack(spacing: 4) {
             Image(systemName: CommentStatus.reusable.iconName)
                 .font(.system(size: 10.5, weight: .semibold))
             if showTitle {
@@ -1362,20 +1366,20 @@ private struct SnippetsModeButton: View {
                 .font(.system(size: 11, weight: .semibold, design: .rounded))
                 .monospacedDigit()
         }
-        .foregroundStyle(isSelected ? Color.white : infoColor)
+        .foregroundStyle(isSelected ? Color.white : snippetColor)
         .lineLimit(1)
         .fixedSize()
         .padding(.horizontal, 8)
-        .frame(minHeight: 26)
+        .frame(minHeight: 30)
         .background(
-            Capsule()
-                .fill(isSelected ? selectedFill : infoColor.opacity(isHovered ? 0.18 : 0.10))
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isSelected ? selectedFill : softFill)
                 .overlay {
-                    Capsule()
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(Color.white.opacity(isSelected && isHovered ? 0.04 : 0))
                 }
         )
-        .contentShape(Capsule())
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 

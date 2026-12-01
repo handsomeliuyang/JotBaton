@@ -455,7 +455,7 @@ struct CardSurfaceModifier: ViewModifier {
         content
             .background(
                 RoundedRectangle(cornerRadius: WorkspaceMetrics.cardCornerRadius, style: .continuous)
-                    .fill(Color.remarcCardSurface(for: colorScheme, hovered: isHovered))
+                    .fill(Color.remarcCommentCardSurface(for: colorScheme, hovered: isHovered))
                     .shadow(
                         color: .black.opacity(colorScheme == .dark
                             ? 0.25 : 0.05),
@@ -537,7 +537,10 @@ private struct SnippetCopyPill: View {
     @State private var isHovered = false
 
     var body: some View {
-        let infoColor = Color.remarcInfo(for: colorScheme)
+        let snippetColor = Color.remarcSnippet(for: colorScheme)
+        let fill = isHovered
+            ? Color.remarcSnippetSoftFillHover(for: colorScheme)
+            : Color.remarcSnippetSoftFill(for: colorScheme)
 
         Button(action: action) {
             HStack(spacing: 4) {
@@ -547,12 +550,12 @@ private struct SnippetCopyPill: View {
                     .font(.system(size: 10.5, weight: .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(infoColor)
+            .foregroundStyle(snippetColor)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(
                 Capsule()
-                    .fill(infoColor.opacity(isHovered ? 0.20 : 0.12))
+                    .fill(fill)
             )
             .contentShape(Capsule())
         }
