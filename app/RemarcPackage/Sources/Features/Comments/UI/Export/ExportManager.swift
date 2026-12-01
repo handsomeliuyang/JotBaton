@@ -691,17 +691,16 @@ public final class ExportManager {
         )
     }
 
-    /// Copy pending and in-progress work plus reusable context, with pending
-    /// comments describing their intended status and reusable context unchanged.
-    /// Other statuses are skipped. No persistent status changes happen unless
-    /// the clipboard write succeeds.
+    /// Copy pending and in-progress work, with pending comments describing
+    /// their intended status. Other statuses (including Snippets) are skipped.
+    /// No persistent status changes happen unless the clipboard write succeeds.
     func copySessionAndStartDevelopment(
         _ session: Session,
         comments: [Comment],
         copy: ([Comment]) -> ExportReceipt?,
         startDevelopment: ([UUID]) -> Void
     ) -> ExportReceipt? {
-        let comments = exportSnapshot(for: session, comments: comments).filter { $0.status.canStartDevelopment }
+        let comments = exportSnapshot(for: session, comments: comments).filter { $0.status.joinsBulkHandoff }
         guard !comments.isEmpty else { return nil }
         let pendingIDs = comments.filter { $0.status == .open }.map(\.id)
         let pending = Set(pendingIDs)

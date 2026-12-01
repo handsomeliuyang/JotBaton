@@ -9,16 +9,21 @@ public enum CommentStatus: String, Codable, Sendable, CaseIterable {
     case deferred
     case resolved
 
-    /// Reusable context joins every handoff while keeping its status and timestamps.
+    /// Single-card start eligibility; Snippets keep their status and timestamps.
     public var canStartDevelopment: Bool {
         self == .open || self == .reusable || self == .inProgress
+    }
+
+    /// Bulk "Copy and Start" only hands off task work; Snippets are copied on demand from their card.
+    public var joinsBulkHandoff: Bool {
+        self == .open || self == .inProgress
     }
 
     /// Export wording is independent of the interface language.
     public var exportLabel: String {
         switch self {
         case .open: return "Open"
-        case .reusable: return "Reusable"
+        case .reusable: return "Snippet"
         case .inProgress: return "In Progress"
         case .deferred: return "On Hold"
         case .resolved: return "Resolved"
@@ -30,7 +35,7 @@ public enum CommentStatus: String, Codable, Sendable, CaseIterable {
     package func localizedLabel(language: AppLanguage) -> String {
         switch self {
         case .open: return L10n.tr("Open", language: language)
-        case .reusable: return L10n.tr("Reusable", language: language)
+        case .reusable: return L10n.tr("Snippet", language: language)
         case .inProgress: return L10n.tr("In Progress", language: language)
         case .deferred: return L10n.tr("On Hold", language: language)
         case .resolved: return L10n.tr("Resolved", language: language)
@@ -41,7 +46,7 @@ public enum CommentStatus: String, Codable, Sendable, CaseIterable {
     public var iconName: String {
         switch self {
         case .open: return "circle"
-        case .reusable: return "arrow.triangle.2.circlepath"
+        case .reusable: return "star"
         case .inProgress: return "circle.lefthalf.filled"
         case .deferred: return "pause.circle"
         case .resolved: return "checkmark.circle.fill"

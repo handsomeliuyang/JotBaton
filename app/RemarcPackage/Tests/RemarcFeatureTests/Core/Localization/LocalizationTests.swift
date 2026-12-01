@@ -21,11 +21,11 @@ struct LocalizationTests {
     @Test("Status names are short and consistent; legacy storage stays compatible")
     func statuses() {
         let statuses = CommentStatus.allCases
-        #expect(statuses.map { $0.localizedLabel(language: .simplifiedChinese) } == ["待处理", "常驻", "进行中", "暂缓", "已完成"])
-        #expect(statuses.map { $0.localizedLabel(language: .english) } == ["Open", "Reusable", "In Progress", "On Hold", "Resolved"])
+        #expect(statuses.map { $0.localizedLabel(language: .simplifiedChinese) } == ["待处理", "常用", "进行中", "暂缓", "已完成"])
+        #expect(statuses.map { $0.localizedLabel(language: .english) } == ["Open", "Snippet", "In Progress", "On Hold", "Resolved"])
         #expect(statuses.map(\.rawValue) == ["open", "handedOff", "inProgress", "deferred", "resolved"])
-        #expect(statuses.map(\.exportLabel) == ["Open", "Reusable", "In Progress", "On Hold", "Resolved"])
-        #expect(CommentStatus.reusable.iconName == "arrow.triangle.2.circlepath")
+        #expect(statuses.map(\.exportLabel) == ["Open", "Snippet", "In Progress", "On Hold", "Resolved"])
+        #expect(CommentStatus.reusable.iconName == "star")
         #expect(CommentStatus.deferred.iconName == "pause.circle")
         #expect(CommentType.quickNote.exportDisplayName == "Quick Note")
     }
@@ -45,7 +45,7 @@ struct LocalizationTests {
     @Test("The bundled catalog contains core surfaces and only references arguments supplied by its source key")
     func catalog() throws {
         #expect(!L10n.chinese.isEmpty)
-        for key in ["Follow System", "Language", "General", "Settings…", "Copy All", "Copy and Start", "Comment History", "Screen Recording Permission", "iCloud Sync", "Open", "Reusable", "In Progress", "Resolved"] {
+        for key in ["Follow System", "Language", "General", "Settings…", "Copy All", "Copy and Start", "Comment History", "Screen Recording Permission", "iCloud Sync", "Open", "Snippet", "In Progress", "Resolved"] {
             #expect(L10n.chinese[key]?.isEmpty == false, "Missing translation: \(key)")
         }
         let expression = try NSRegularExpression(pattern: #"\{([0-9]+)\}"#)

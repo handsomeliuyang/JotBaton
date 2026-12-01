@@ -71,8 +71,13 @@ struct RequirementCopyTests {
         #expect(ExportManager.shared.markdownForComment(item) == before)
     }
 
-    @Test("Bulk handoff includes reusable context in order, and starts only pending comments")
+    @Test("Bulk handoff copies only open and in-progress tasks in order, skipping snippets")
     func sessionCopyThenStart() throws {
+        #expect(CommentStatus.open.joinsBulkHandoff)
+        #expect(CommentStatus.inProgress.joinsBulkHandoff)
+        #expect(!CommentStatus.reusable.joinsBulkHandoff)
+        #expect(!CommentStatus.deferred.joinsBulkHandoff)
+        #expect(!CommentStatus.resolved.joinsBulkHandoff)
         let session = Session(name: "Current")
         func item(_ status: CommentStatus, sessionID: UUID? = nil, deleted: Bool = false) -> FeatureComments.Comment {
             FeatureComments.Comment(
@@ -89,9 +94,9 @@ struct RequirementCopyTests {
         let comments = [open, other, deferred, reusable, deleted, inProgress, resolved]
         var events: [String] = []
         let receipt = ExportManager.shared.copySessionAndStartDevelopment(session, comments: comments, copy: { snapshot in
-            #expect(snapshot.map(\.id) == [open.id, reusable.id, inProgress.id])
-            #expect(snapshot.map(\.status) == [.inProgress, .reusable, .inProgress])
-            #expect(snapshot[1] == reusable && snapshot[2] == inProgress)
+            #expect(snapshot.map(\.id) == [open.id, inProgress.id])
+            #expect(snapshot.map(\.status) == [.inProgress, .inProgress])
+            #expect(snapshot[1] == inProgress)
             #expect(snapshot.allSatisfy { !$0.isDeleted })
             events.append("copied")
             return ExportReceipt(sessionID: session.id, comments: snapshot)
@@ -100,9 +105,9 @@ struct RequirementCopyTests {
             events.append("started")
         })
         let copied = try #require(receipt)
-        #expect(copied.count == 3)
+        #expect(copied.count == 2)
         #expect(events == ["copied", "started"])
-        #expect(open.status == .open && resolved.status == .resolved && deferred.status == .deferred)
+        #expect(open.status == .open && reusable.status == .reusable && resolved.status == .resolved && deferred.status == .deferred)
     }
 
     @Test("Skipped statuses never overwrite the clipboard or start; ordinary copying and reopening still work",
@@ -138,29 +143,34 @@ struct RequirementCopyTests {
         #expect(startedIDs == [item.id])
     }
 
-    @Test("Reusable prompts can start repeatedly on their own without status changes or export cleanup")
+    @Test("Snippets copy individually without status changes, stay out of bulk start, and survive export cleanup")
     func reusablePromptSurvivesRepeatedUse() throws {
         let session = Session(name: "Release")
         let item = FeatureComments.Comment(type: .quickNote, commentText: "发布前检查清单", source: "test", appBundleID: nil,
                                           sessionID: session.id, status: .reusable)
         #expect(item.status.canStartDevelopment)
+        #expect(!item.status.joinsBulkHandoff)
         #expect(try JSONDecoder().decode(CommentStatus.self, from: Data(#""handedOff""#.utf8)) == .reusable)
         #expect(String(data: try JSONEncoder().encode(item.status), encoding: .utf8) == #""handedOff""#)
+        let clipboard = TestTextClipboard()
         for _ in 0..<3 {
+            let copied = try #require(ExportManager.shared.copyCommentToClipboard(item, to: clipboard))
+            #expect(copied.count == 1)
+            #expect(copied.clearableCommentIDs(in: [item]).isEmpty)
+            #expect(item.status == .reusable)
             let success = ExportManager.shared.copyCommentAndStartDevelopment(item, copy: { snapshot in
                 #expect(snapshot == item)
                 return true
-            }, startDevelopment: { _ in Issue.record("Reusable context must not change status or timestamps") })
+            }, startDevelopment: { _ in Issue.record("Snippet must not change status or timestamps") })
             #expect(success)
-            let receipt = try #require(ExportManager.shared.copySessionAndStartDevelopment(session, comments: [item], copy: { snapshot in
-                #expect(snapshot == [item])
-                return ExportReceipt(sessionID: session.id, comments: snapshot)
-            }, startDevelopment: { _ in Issue.record("Reusable-only sessions must not change status") }))
-            #expect(receipt.count == 1)
-            #expect(receipt.clearableCommentIDs(in: [item]).isEmpty)
+            let bulk = ExportManager.shared.copySessionAndStartDevelopment(session, comments: [item], copy: { _ in
+                Issue.record("Snippet-only sessions must not overwrite the clipboard during bulk start")
+                return nil
+            }, startDevelopment: { _ in Issue.record("Snippet-only sessions must not change status") })
+            #expect(bulk == nil)
         }
         #expect(!ExportManager.shared.copyCommentAndStartDevelopment(item, copy: { _ in false },
-            startDevelopment: { _ in Issue.record("A failed reusable copy must not change status") }))
+            startDevelopment: { _ in Issue.record("A failed snippet copy must not change status") }))
     }
 
     @Test("Status filters limit both clipboard actions without changing their status rules")
@@ -170,7 +180,7 @@ struct RequirementCopyTests {
             FeatureComments.Comment(type: .quickNote, commentText: "scope-marker-\(status.rawValue)", source: "test",
                 appBundleID: nil, createdAt: Date(timeIntervalSince1970: Double(index)), sessionID: session.id, status: status)
         }
-        let selections: [Set<CommentStatusFilter>] = [[.open, .inProgress], [.reusable], [.deferred], []]
+        let selections: [Set<CommentStatusFilter>] = [[.open, .inProgress], [.deferred], []]
         for selection in selections {
             let visible = CommentListQuery.visibleComments(in: comments, statuses: selection,
                 terms: [], sessionName: session.name, newestFirst: true)
@@ -183,7 +193,7 @@ struct RequirementCopyTests {
             }
 
             var startedIDs: [UUID] = []
-            let eligible = visible.filter { $0.status.canStartDevelopment }
+            let eligible = visible.filter { $0.status.joinsBulkHandoff }
             let receipt = ExportManager.shared.copySessionAndStartDevelopment(session, comments: visible, copy: { snapshot in
                 #expect(snapshot.map(\.id) == eligible.map(\.id))
                 for (original, exported) in zip(eligible, snapshot) {
