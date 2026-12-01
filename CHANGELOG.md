@@ -2,6 +2,17 @@
 
 Notable changes to Remarc. The [GitHub Releases page](https://github.com/handsomeliuyang/Remarc/releases) is the authoritative list going forward.
 
+## 1.2.49 - 2026-12-01
+
+### 修复
+
+- 对齐主面板底色、左侧会话栏、顶部筛选条、评论卡片表面与「常用」全局蓝色配色，提升亮暗模式层次与可读性 ([d898b38](https://github.com/handsomeliuyang/JotBaton/commit/d898b38daa0c8d5e452cd60dd682cd8201485540))
+- 任务列表中将待处理卡片设为「进行中」或点击开始后，卡片保持在原时间顺序位置，不再跳到列表顶部 ([9fc8563](https://github.com/handsomeliuyang/JotBaton/commit/9fc8563b158953bcfc6eb42053ce9c1d7a675550))
+
+[完整变更](https://github.com/handsomeliuyang/JotBaton/compare/v1.2.48...v1.2.49)
+
+<!-- remarc-release: {"base_tag": "v1.2.48", "build": "68", "source_sha": "9fc8563b158953bcfc6eb42053ce9c1d7a675550"} -->
+
 ## 1.2.48 - 2026-12-01
 
 ### 新增
