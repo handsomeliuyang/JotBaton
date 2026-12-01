@@ -807,12 +807,14 @@ struct PopoverContentView: View {
 
             Divider()
 
-            Button {
-                showResolveAllConfirmation = true
-            } label: {
-                Label(L10n.tr("Resolve All"), systemImage: "checkmark.bubble")
+            if listMode != .snippets {
+                Button {
+                    showResolveAllConfirmation = true
+                } label: {
+                    Label(L10n.tr("Resolve All"), systemImage: "checkmark.bubble")
+                }
+                .disabled(sessionActionsDisabled || batchCompletableCommentCount == 0)
             }
-            .disabled(sessionActionsDisabled || batchCompletableCommentCount == 0)
 
             Button {
                 exportToFile()
@@ -821,12 +823,14 @@ struct PopoverContentView: View {
             }
             .disabled(sessionActionsDisabled)
 
-            Button(role: .destructive) {
-                showDeleteAllConfirmation = true
-            } label: {
-                Label(L10n.tr("Delete All"), systemImage: "trash")
+            if listMode != .snippets {
+                Button(role: .destructive) {
+                    showDeleteAllConfirmation = true
+                } label: {
+                    Label(L10n.tr("Delete All"), systemImage: "trash")
+                }
+                .disabled(sessionActionsDisabled)
             }
-            .disabled(sessionActionsDisabled)
         } label: {
             Image(systemName: "ellipsis")
         }
