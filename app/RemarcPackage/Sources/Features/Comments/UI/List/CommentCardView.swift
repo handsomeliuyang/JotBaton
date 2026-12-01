@@ -197,6 +197,13 @@ struct CommentCardView: View {
                     .accessibilityHidden(!showActions)
             }
 
+            if comment.status == .reusable {
+                SnippetCopyPill(colorScheme: colorScheme) {
+                    copyComment()
+                }
+                .fixedSize()
+            }
+
             StatusDotView(comment: comment)
                 .fixedSize()
         }
@@ -311,27 +318,33 @@ struct CommentCardView: View {
         return date
     }
 
+    private func copyComment() {
+        if ExportManager.shared.copyCommentToClipboard(comment) != nil {
+            ToastManager.shared.show(L10n.tr("Copied to clipboard"))
+        } else {
+            ToastManager.shared.show(L10n.tr("Couldn’t copy comment"))
+        }
+    }
+
     private var cardActions: some View {
         HStack(spacing: 4) {
-            cardActionButton(icon: "doc.on.doc", tooltip: L10n.tr("Copy"), tint: Color.remarcPrimary(for: colorScheme)) {
-                if ExportManager.shared.copyCommentToClipboard(comment) != nil {
-                    ToastManager.shared.show(L10n.tr("Copied to clipboard"))
-                } else {
-                    ToastManager.shared.show(L10n.tr("Couldn’t copy comment"))
+            if comment.status != .reusable {
+                cardActionButton(icon: "doc.on.doc", tooltip: L10n.tr("Copy"), tint: Color.remarcPrimary(for: colorScheme)) {
+                    copyComment()
                 }
-            }
-            cardActionButton(icon: "play.fill", tooltip: !comment.status.canStartDevelopment
-                             ? L10n.tr("Set to Open before starting this comment") : L10n.tr("Copy and Start"),
-                             tint: Color.remarcPrimary(for: colorScheme)) {
-                if ExportManager.shared.copyCommentAndStartDevelopment(comment) {
-                    ToastManager.shared.show(comment.status != .open
-                                             ? L10n.tr("Copied to clipboard") : L10n.tr("Copied; set to In Progress"))
-                } else {
-                    ToastManager.shared.show(L10n.tr("Copy failed; status unchanged"))
+                cardActionButton(icon: "play.fill", tooltip: !comment.status.canStartDevelopment
+                                 ? L10n.tr("Set to Open before starting this comment") : L10n.tr("Copy and Start"),
+                                 tint: Color.remarcPrimary(for: colorScheme)) {
+                    if ExportManager.shared.copyCommentAndStartDevelopment(comment) {
+                        ToastManager.shared.show(comment.status != .open
+                                                 ? L10n.tr("Copied to clipboard") : L10n.tr("Copied; set to In Progress"))
+                    } else {
+                        ToastManager.shared.show(L10n.tr("Copy failed; status unchanged"))
+                    }
                 }
+                .disabled(!comment.status.canStartDevelopment)
+                .opacity(comment.status.canStartDevelopment ? 1 : 0.4)
             }
-            .disabled(!comment.status.canStartDevelopment)
-            .opacity(comment.status.canStartDevelopment ? 1 : 0.4)
             cardActionButton(icon: "pencil", tooltip: L10n.tr("Edit"), tint: Color.remarcPrimary(for: colorScheme)) {
                 FloatingEditorController.shared.showForEdit(comment: comment)
             }
@@ -511,6 +524,44 @@ enum SearchHighlight {
             result += AttributedString(String(text[cursor...]))
         }
         return result
+    }
+}
+
+// MARK: - Snippet Copy Pill
+
+private struct SnippetCopyPill: View {
+    @ObservedObject private var localization = LocalizationManager.shared
+    let colorScheme: ColorScheme
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let infoColor = Color.remarcInfo(for: colorScheme)
+
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: "doc.on.doc")
+                    .font(.system(size: 9, weight: .semibold))
+                Text(L10n.tr("Copy"))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(infoColor)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(
+                Capsule()
+                    .fill(infoColor.opacity(isHovered ? 0.20 : 0.12))
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(L10n.tr("Copy"))
+        .accessibilityLabel(L10n.tr("Copy"))
+        .accessibilityIdentifier("remarc.card.snippet.copy")
+        .onHover { isHovered = $0 }
+        .animation(.easeInOut(duration: 0.15), value: isHovered)
     }
 }
 
