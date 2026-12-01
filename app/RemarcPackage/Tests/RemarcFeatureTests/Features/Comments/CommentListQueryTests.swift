@@ -343,7 +343,27 @@ struct CommentListQueryTests {
             currentComments: [newTask]
         ))
 
-        // Restoring a comment from History switches back to Tasks.
+        // Restoring a non-snippet comment from History switches back to Tasks.
+        #expect(CommentListQuery.shouldReturnToTasks(
+            mode: .snippets,
+            previousSessionID: sessionA,
+            currentSessionID: sessionA,
+            previousCommentIDs: [existingSnippet.id],
+            currentComments: [existingSnippet, newTask],
+            restoredCommentID: newTask.id
+        ))
+
+        // Restoring a snippet from History stays in Snippets mode so it remains visible.
+        #expect(!CommentListQuery.shouldReturnToTasks(
+            mode: .snippets,
+            previousSessionID: sessionA,
+            currentSessionID: sessionA,
+            previousCommentIDs: [existingSnippet.id],
+            currentComments: [existingSnippet, newSnippet],
+            restoredCommentID: newSnippet.id
+        ))
+
+        // If a restored comment ID is not yet found in currentComments, fall back to Tasks.
         #expect(CommentListQuery.shouldReturnToTasks(
             mode: .snippets,
             previousSessionID: sessionA,

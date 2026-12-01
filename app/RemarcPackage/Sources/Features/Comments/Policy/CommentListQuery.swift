@@ -238,8 +238,8 @@ public enum CommentListQuery {
     }
 
     /// Returns true when Snippets mode should yield back to Tasks because a new
-    /// non-snippet comment appeared in the same session or a comment was restored
-    /// from History. Switching sessions keeps the current mode.
+    /// non-snippet comment appeared in the same session or a non-snippet comment
+    /// was restored from History. Switching sessions keeps the current mode.
     public static func shouldReturnToTasks(
         mode: CommentListMode,
         previousSessionID: UUID?,
@@ -249,7 +249,12 @@ public enum CommentListQuery {
         restoredCommentID: UUID? = nil
     ) -> Bool {
         guard mode == .snippets else { return false }
-        if restoredCommentID != nil { return true }
+        if let restoredCommentID {
+            guard let restored = currentComments.first(where: { $0.id == restoredCommentID }) else {
+                return true
+            }
+            return restored.status != .reusable
+        }
         guard let previousSessionID, previousSessionID == currentSessionID else { return false }
         return currentComments.contains { comment in
             !previousCommentIDs.contains(comment.id) && comment.status != .reusable
