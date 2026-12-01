@@ -123,7 +123,7 @@
 3. `visibleComments` 增加 `mode: CommentListMode` 参数（调用方全部更新）：
    - 搜索词非空：保持现有行为（跨所有状态，`unresolvedFirst`）。
    - `.snippets`：只保留 `.reusable`，按 `newestFirst` 排序。
-   - `.tasks`：排除 `.reusable`，按 `statuses` 过滤，再按 `进行中 → 待处理 → 暂缓 → 已完成` 分组排序（新函数 `taskOrder(_:)`，组内保持原排序）。
+   - `.tasks`：排除 `.reusable`，按 `statuses` 过滤，待处理与进行中按时间混排，其后暂缓、已完成（复用 `unresolvedFirst(_:)`）。
 4. `countsBySession` 增加 `mode` 参数：`.snippets` 时只数 `.reusable`；`.tasks` 时用传入的任务筛选（排除 `.reusable`）。
 
 ### 2.3 `Sources/Features/Comments/UI/Export/ExportManager.swift`

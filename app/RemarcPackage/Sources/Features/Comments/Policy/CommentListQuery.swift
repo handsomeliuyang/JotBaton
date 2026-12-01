@@ -129,7 +129,7 @@ public enum CommentListQuery {
             return matched.filter { $0.status == .reusable }
         case .tasks:
             let taskComments = matched.filter { $0.status != .reusable }
-            return taskOrder(filtered(taskComments, statuses: statuses))
+            return unresolvedFirst(filtered(taskComments, statuses: statuses))
         }
     }
 
@@ -192,15 +192,6 @@ public enum CommentListQuery {
         comments.filter { $0.status != .resolved && $0.status != .deferred }
             + comments.filter { $0.status == .deferred }
             + comments.filter { $0.status == .resolved }
-    }
-
-    /// Task list order: in progress, open, on hold, then resolved; keep each group's order.
-    public static func taskOrder(_ comments: [Comment]) -> [Comment] {
-        comments.filter { $0.status == .inProgress }
-            + comments.filter { $0.status == .open }
-            + comments.filter { $0.status == .deferred }
-            + comments.filter { $0.status == .resolved }
-            + comments.filter { $0.status == .reusable }
     }
 
     public static func sorted(_ comments: [Comment], newestFirst: Bool) -> [Comment] {

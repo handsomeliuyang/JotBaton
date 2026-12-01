@@ -121,7 +121,7 @@ struct CommentListQueryTests {
         #expect(allTasks.map(\.id) == items.filter { $0.status != .reusable }.map(\.id))
     }
 
-    @Test("Tasks mode excludes Snippets and orders In Progress, Open, On Hold, then Resolved; Snippets mode shows only Snippets")
+    @Test("Tasks mode excludes Snippets, keeps Open and In Progress in time order, then On Hold and Resolved; Snippets mode shows only Snippets")
     func listModesAndTaskOrder() {
         let items = [
             comment("d1", status: .deferred, createdAt: Date(timeIntervalSince1970: 1)),
@@ -138,17 +138,17 @@ struct CommentListQueryTests {
             in: items, statuses: [.open, .inProgress, .deferred], mode: .tasks,
             terms: [], sessionName: nil, newestFirst: true
         )
-        #expect(tasksNewest.map(\.commentText) == ["p2", "p1", "o2", "o1", "d2", "d1"])
+        #expect(tasksNewest.map(\.commentText) == ["p2", "o2", "p1", "o1", "d2", "d1"])
         let tasksOldest = CommentListQuery.visibleComments(
             in: items, statuses: [.open, .inProgress, .deferred], mode: .tasks,
             terms: [], sessionName: nil, newestFirst: false
         )
-        #expect(tasksOldest.map(\.commentText) == ["p1", "p2", "o1", "o2", "d1", "d2"])
+        #expect(tasksOldest.map(\.commentText) == ["o1", "p1", "o2", "p2", "d1", "d2"])
         let tasksIncludingResolved = CommentListQuery.visibleComments(
             in: items, statuses: [], mode: .tasks,
             terms: [], sessionName: nil, newestFirst: true
         )
-        #expect(tasksIncludingResolved.map(\.commentText) == ["p2", "p1", "o2", "o1", "d2", "d1", "r1"])
+        #expect(tasksIncludingResolved.map(\.commentText) == ["p2", "o2", "p1", "o1", "d2", "d1", "r1"])
 
         let snippetsNewest = CommentListQuery.visibleComments(
             in: items, statuses: [.open, .inProgress], mode: .snippets,
@@ -160,6 +160,44 @@ struct CommentListQueryTests {
             terms: [], sessionName: nil, newestFirst: false
         )
         #expect(snippetsOldest.map(\.commentText) == ["s1", "s2"])
+    }
+
+    @Test("Starting an open card keeps its position in the task list")
+    func startingCardKeepsPosition() {
+        var items = [
+            comment("d1", status: .deferred, createdAt: Date(timeIntervalSince1970: 1)),
+            comment("s1", status: .reusable, createdAt: Date(timeIntervalSince1970: 2)),
+            comment("o1", status: .open, createdAt: Date(timeIntervalSince1970: 3)),
+            comment("p1", status: .inProgress, createdAt: Date(timeIntervalSince1970: 4)),
+            comment("r1", status: .resolved, createdAt: Date(timeIntervalSince1970: 5)),
+            comment("o2", status: .open, createdAt: Date(timeIntervalSince1970: 6)),
+            comment("p2", status: .inProgress, createdAt: Date(timeIntervalSince1970: 7)),
+            comment("d2", status: .deferred, createdAt: Date(timeIntervalSince1970: 8)),
+            comment("s2", status: .reusable, createdAt: Date(timeIntervalSince1970: 9)),
+        ]
+
+        let beforeNewest = CommentListQuery.visibleComments(
+            in: items, statuses: CommentStatusFilter.taskDefault, mode: .tasks,
+            terms: [], sessionName: nil, newestFirst: true
+        ).map(\.id)
+        let beforeOldest = CommentListQuery.visibleComments(
+            in: items, statuses: CommentStatusFilter.taskDefault, mode: .tasks,
+            terms: [], sessionName: nil, newestFirst: false
+        ).map(\.id)
+
+        items[2].status = .inProgress
+
+        let afterNewest = CommentListQuery.visibleComments(
+            in: items, statuses: CommentStatusFilter.taskDefault, mode: .tasks,
+            terms: [], sessionName: nil, newestFirst: true
+        ).map(\.id)
+        let afterOldest = CommentListQuery.visibleComments(
+            in: items, statuses: CommentStatusFilter.taskDefault, mode: .tasks,
+            terms: [], sessionName: nil, newestFirst: false
+        ).map(\.id)
+
+        #expect(afterNewest == beforeNewest)
+        #expect(afterOldest == beforeOldest)
     }
 
     @Test("Each session count follows the active mode and selected chips, excluding deleted comments")
