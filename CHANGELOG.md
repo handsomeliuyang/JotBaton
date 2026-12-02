@@ -2,6 +2,32 @@
 
 Notable changes to Remarc. The [GitHub Releases page](https://github.com/handsomeliuyang/Remarc/releases) is the authoritative list going forward.
 
+## 1.2.50 - 2026-12-02
+
+### 新增
+
+- 评论主区域重构为双视图双列看板（「任务」显示待处理 / 进行中，「暂缓 · 常用」显示暂缓 / 常用），批量操作收口至各列标题，全局工具移至底栏 ([5ef8ccd](https://github.com/handsomeliuyang/JotBaton/commit/5ef8ccd1f6e93f87cb1d0b463bacc7f278064304), [815fa58](https://github.com/handsomeliuyang/JotBaton/commit/815fa589abc3bfc0e2756252731f972830ddc995))
+- 评论卡片改为图片在上、文字在下的堆叠排版，支持跨列拖放切换状态，悬停主操作与列顶按钮对齐（待处理为实心启动，进行中为实心完成并支持 5 秒撤销），编辑移入卡片点击与右键菜单 ([74497d7](https://github.com/handsomeliuyang/JotBaton/commit/74497d7ef9ed30a8f99244a56df2a541c32853d0), [c0a4c2a](https://github.com/handsomeliuyang/JotBaton/commit/c0a4c2a3db3252ed3c0f62ff409cc57cb24e57d1))
+- 侧栏会话支持组内手动拖动排序并通过 `sortIndex` 同步到 iCloud，每行计数固定显示待办总数（待处理 + 进行中） ([241da61](https://github.com/handsomeliuyang/JotBaton/commit/241da61f3149c73d96db5445b02fe8ddb6d6b400), [dec5962](https://github.com/handsomeliuyang/JotBaton/commit/dec596244882b7816d6afe99fcb314a6e19ea51b))
+
+### 修复
+
+- 侧栏拖动改为悬停时在左侧图标位置原地显示 6 点把手并响应零延迟 `DragGesture`，解决点击与拖动竞争识别导致的延迟，同时支持在列表间隙与空白处松手提交排序 ([2e5f75b](https://github.com/handsomeliuyang/JotBaton/commit/2e5f75b80c059698239ba370da885e4f4a593e65), [81603ad](https://github.com/handsomeliuyang/JotBaton/commit/81603ad343d6704c403818d47dfdd3bc5f68d031), [8bd2eeb](https://github.com/handsomeliuyang/JotBaton/commit/8bd2eebee7fe88db47a30b1b1c9fcb79b9d381a1))
+- 看板拖放目标拒绝外部应用拖入的文本；会话为空时「暂缓 · 常用」视图正常展示两个空列与对应提示 ([e5953ff](https://github.com/handsomeliuyang/JotBaton/commit/e5953ff157275b51b99f7b21b60b3a4007e1da9a), [7a522aa](https://github.com/handsomeliuyang/JotBaton/commit/7a522aaf16f9543edd0797ee736d585d87ad0c49))
+
+### 性能
+
+- 堆叠卡片缩略图解码宽度按 20pt 步进取整，减少窗口缩放时的缩略图缓存重建 ([19f7f8c](https://github.com/handsomeliuyang/JotBaton/commit/19f7f8cb9326374d9a9be4c45f00edd08ee561d9))
+
+### 其他变更
+
+- 视觉细节对齐原型：补齐置顶分组分隔线、主面板与列容器层级底色、底栏白色浮起视图切换器及无边框更多菜单 ([7934ad2](https://github.com/handsomeliuyang/JotBaton/commit/7934ad2f37400eb4a16e89d1403485882c2100ef), [aa0725a](https://github.com/handsomeliuyang/JotBaton/commit/aa0725a4da6567f3c9755572a18932a38da95ba7))
+- 更新 `.gitleaks.toml` 中的 `WebhookTests.swift` 路径以匹配当前测试目录 ([3a1429a](https://github.com/handsomeliuyang/JotBaton/commit/3a1429af847ce6f31cc4071545e7837dc3d1d0bd))
+
+[完整变更](https://github.com/handsomeliuyang/JotBaton/compare/v1.2.49...v1.2.50)
+
+<!-- remarc-release: {"base_tag": "v1.2.49", "build": "69", "source_sha": "c0a4c2a3db3252ed3c0f62ff409cc57cb24e57d1"} -->
+
 ## 1.2.49 - 2026-12-01
 
 ### 修复
