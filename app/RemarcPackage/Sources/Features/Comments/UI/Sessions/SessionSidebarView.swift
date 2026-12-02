@@ -5,7 +5,6 @@ import CoreTheme
 import CoreUI
 import FeatureComments
 import SwiftUI
-import UniformTypeIdentifiers
 
 // MARK: - Session Sidebar
 
@@ -49,85 +48,74 @@ struct SessionSidebarView: View {
         VStack(spacing: 0) {
             searchHeader
 
-            GeometryReader { scrollGeo in
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical) {
-                        LazyVStack(spacing: 2) {
-                            let sessions = visibleSessions
-                            ForEach(Array(sessions.enumerated()), id: \.element.id) { index, session in
-                                if index > 0,
-                                   sessions[index - 1].isPinned,
-                                   !sessions[index - 1].isInbox,
-                                   !session.isPinned,
-                                   !session.isInbox {
-                                    Rectangle()
-                                        .fill(Color.remarcHairline(for: colorScheme))
-                                        .frame(height: 1)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 4)
-                                }
-                                if renamingSessionID == session.id {
-                                    inlineRenameField(for: session)
-                                        .padding(.horizontal, 4)
-                                        .frame(minHeight: 30)
-                                        .id(session.id)
-                                } else {
-                                    sessionRow(for: session, counts: counts)
-                                        .id(session.id)
-                                }
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) {
+                    LazyVStack(spacing: 2) {
+                        let sessions = visibleSessions
+                        ForEach(Array(sessions.enumerated()), id: \.element.id) { index, session in
+                            if index > 0,
+                               sessions[index - 1].isPinned,
+                               !sessions[index - 1].isInbox,
+                               !session.isPinned,
+                               !session.isInbox {
+                                Rectangle()
+                                    .fill(Color.remarcHairline(for: colorScheme))
+                                    .frame(height: 1)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 4)
                             }
-                            if sessions.isEmpty {
-                                Text(L10n.tr("No results"))
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.vertical, 12)
+                            if renamingSessionID == session.id {
+                                inlineRenameField(for: session)
+                                    .padding(.horizontal, 4)
+                                    .frame(minHeight: 30)
+                                    .id(session.id)
+                            } else {
+                                sessionRow(for: session, in: sessions, counts: counts)
+                                    .id(session.id)
                             }
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.bottom, 8)
-                        .frame(maxWidth: .infinity, minHeight: scrollGeo.size.height, alignment: .top)
-                        .contentShape(Rectangle())
-                        .onDrop(
-                            of: [.plainText],
-                            delegate: SessionListDropDelegate(
-                                isDragEnabled: isDragEnabled,
-                                dragState: dragState,
-                                persistence: persistence
-                            )
-                        )
-                    }
-                    .onAppear {
-                        if let activeID = persistence.appState.activeSessionID {
-                            proxy.scrollTo(activeID)
+                        if sessions.isEmpty {
+                            Text(L10n.tr("No results"))
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .padding(.vertical, 12)
                         }
                     }
-                    .onRemarcChange(of: popoverController.isVisible) { visible in
-                        if visible, let activeID = persistence.appState.activeSessionID {
-                            proxy.scrollTo(activeID)
-                        } else if !visible {
-                            dragState.reset()
-                        }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
+                }
+                .coordinateSpace(name: SessionDragState.coordinateSpaceName)
+                .onAppear {
+                    if let activeID = persistence.appState.activeSessionID {
+                        proxy.scrollTo(activeID)
                     }
-                    .onRemarcChange(of: persistence.appState.activeSessionID) { newID in
-                        guard let newID else { return }
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            proxy.scrollTo(newID)
-                        }
-                    }
-                    .onRemarcChange(of: renamingSessionID) { sessionID in
-                        if let sessionID {
-                            dragState.reset()
-                            proxy.scrollTo(sessionID)
-                        }
-                    }
-                    .onRemarcChange(of: searchText) { newValue in
-                        if !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            dragState.reset()
-                        }
-                    }
-                    .onDisappear {
+                }
+                .onRemarcChange(of: popoverController.isVisible) { visible in
+                    if visible, let activeID = persistence.appState.activeSessionID {
+                        proxy.scrollTo(activeID)
+                    } else if !visible {
                         dragState.reset()
                     }
+                }
+                .onRemarcChange(of: persistence.appState.activeSessionID) { newID in
+                    guard let newID else { return }
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        proxy.scrollTo(newID)
+                    }
+                }
+                .onRemarcChange(of: renamingSessionID) { sessionID in
+                    if let sessionID {
+                        dragState.reset()
+                        proxy.scrollTo(sessionID)
+                    }
+                }
+                .onRemarcChange(of: searchText) { newValue in
+                    if !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        dragState.reset()
+                    }
+                }
+                .onDisappear {
+                    dragState.reset()
                 }
             }
             .frame(maxHeight: .infinity)
@@ -215,8 +203,15 @@ struct SessionSidebarView: View {
 
     // MARK: - Session Row
 
-    private func sessionRow(for session: Session, counts: [UUID: CommentListQuery.SessionCounts]) -> some View {
-        let canDrag = isDragEnabled && !session.isInbox
+    private func sessionRow(
+        for session: Session,
+        in sessions: [Session],
+        counts: [UUID: CommentListQuery.SessionCounts]
+    ) -> some View {
+        let groupCount = session.isInbox
+            ? 0
+            : sessions.filter { !$0.isInbox && $0.isPinned == session.isPinned }.count
+        let canDrag = isDragEnabled && !session.isInbox && groupCount > 1
         let isDragging = dragState.draggingSessionID == session.id
         return SessionSidebarRow(
             session: session,
@@ -232,21 +227,25 @@ struct SessionSidebarView: View {
                 guard !session.isInbox else { return }
                 beginRename(session)
             },
+            onDragChanged: { translationY in
+                dragState.updateDrag(
+                    sessionID: session.id,
+                    translationY: translationY,
+                    currentSessions: persistence.activeSessions
+                )
+            },
+            onDragEnded: {
+                dragState.endDrag(persistence: persistence)
+            },
             contextMenu: { sessionContextMenu(for: session) }
         )
-        .modifier(SessionRowDragModifier(enabled: canDrag) {
-            dragState.beginDrag(sessionID: session.id, currentSessions: persistence.activeSessions)
-            return NSItemProvider(object: SessionOrderingPolicy.dragPayload(for: session.id) as NSString)
-        })
-        .onDrop(
-            of: [.plainText],
-            delegate: SessionReorderDropDelegate(
-                targetSession: session,
-                isDragEnabled: isDragEnabled,
-                dragState: dragState,
-                persistence: persistence
-            )
+        .shadow(
+            color: isDragging ? Color.black.opacity(colorScheme == .dark ? 0.30 : 0.14) : .clear,
+            radius: 4,
+            y: 2
         )
+        .offset(y: isDragging ? dragState.visualOffsetY : 0)
+        .zIndex(isDragging ? 10 : 0)
     }
 
     // MARK: - Context Menu
@@ -381,9 +380,12 @@ private struct SessionSidebarRow<MenuContent: View>: View {
     var isDragging: Bool = false
     let onTap: () -> Void
     let onDoubleClick: () -> Void
+    let onDragChanged: (CGFloat) -> Void
+    let onDragEnded: () -> Void
     @ViewBuilder let contextMenu: () -> MenuContent
 
     @State private var isHovered = false
+    @State private var isHandleHovered = false
     @State private var lastClickDate: Date?
 
     private var summaryText: String {
@@ -393,33 +395,38 @@ private struct SessionSidebarRow<MenuContent: View>: View {
     var body: some View {
         let brandColor = Color.remarcPrimary(for: colorScheme)
         let selectionTextColor = Color.remarcSidebarSelectionText(for: colorScheme)
-        HStack(spacing: 4) {
-            leadingIcon(selectionTextColor: selectionTextColor)
+        HStack(spacing: 2) {
+            leadingSlot(selectionTextColor: selectionTextColor)
 
-            // Let the title draw at its natural width, then clip inside
-            // the space left by the icon and count without an ellipsis.
-            Color.clear
-                .frame(maxWidth: .infinity)
-                .overlay(alignment: .leading) {
-                    Text(title)
-                        .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                .clipped()
-                .accessibilityHidden(true)
+            HStack(spacing: 4) {
+                // Let the title draw at its natural width, then clip inside
+                // the space left by the icon and count without an ellipsis.
+                Color.clear
+                    .frame(maxWidth: .infinity)
+                    .overlay(alignment: .leading) {
+                        Text(title)
+                            .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .clipped()
+                    .accessibilityHidden(true)
 
-            countBadge
+                countBadge
+            }
+            .padding(.trailing, 4)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: handleClick)
         }
         .foregroundStyle(isActive ? selectionTextColor : .primary.opacity(0.82))
-        .padding(.leading, 11)
-        .padding(.trailing, 4)
+        .padding(.leading, 6)
         .frame(height: 28)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(isActive
                     ? Color.remarcSidebarSelection(for: colorScheme)
-                    : (isHovered ? Color.remarcSidebarHover(for: colorScheme) : Color.clear))
+                    : ((isHovered || isDragging) ? Color.remarcSidebarHover(for: colorScheme) : Color.clear))
         )
         .overlay(alignment: .leading) {
             if isActive {
@@ -429,27 +436,13 @@ private struct SessionSidebarRow<MenuContent: View>: View {
                     .padding(.vertical, 7)
             }
         }
-        .overlay(alignment: .leading) {
-            if canDrag && (isHovered || isDragging) {
-                SessionDragGrip()
-                    .foregroundStyle(isActive ? selectionTextColor.opacity(0.55) : .primary.opacity(0.35))
-                    .padding(.leading, 3.5)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
         .overlay {
             if isDragging {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(
-                        brandColor.opacity(0.6),
-                        style: StrokeStyle(lineWidth: 1, dash: [4, 3])
-                    )
+                    .strokeBorder(brandColor.opacity(0.45), lineWidth: 1)
                     .allowsHitTesting(false)
             }
         }
-        .contentShape(Rectangle())
-        .onTapGesture(perform: handleClick)
         .help(summaryText)
         .contextMenu { contextMenu() }
         .accessibilityElement(children: .ignore)
@@ -461,9 +454,48 @@ private struct SessionSidebarRow<MenuContent: View>: View {
         .accessibilityIdentifier("remarc.session.\(session.id.uuidString)")
         .onHover { isHovered = $0 }
         .animation(.easeInOut(duration: 0.15), value: isHovered)
-        .opacity(isBeingDeleted ? 0 : (isDragging ? 0.4 : 1))
+        .opacity(isBeingDeleted ? 0 : (isDragging ? 0.96 : 1))
         .frame(height: isBeingDeleted ? 0 : nil)
         .clipped()
+    }
+
+    @ViewBuilder
+    private func leadingSlot(selectionTextColor: Color) -> some View {
+        if canDrag {
+            ZStack {
+                if isHovered || isDragging {
+                    SessionDragGrip()
+                        .foregroundStyle(isActive
+                            ? selectionTextColor.opacity((isHandleHovered || isDragging) ? 0.9 : 0.65)
+                            : .primary.opacity((isHandleHovered || isDragging) ? 0.72 : 0.45))
+                } else {
+                    leadingIcon(selectionTextColor: selectionTextColor)
+                }
+            }
+            .frame(width: 20, height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill((isHandleHovered || isDragging) ? Color.remarcNeutralFill(for: colorScheme) : .clear)
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 2)
+            )
+            .contentShape(Rectangle())
+            .onHover { isHandleHovered = $0 }
+            .gesture(
+                DragGesture(minimumDistance: 3, coordinateSpace: .named(SessionDragState.coordinateSpaceName))
+                    .onChanged { value in
+                        onDragChanged(value.translation.height)
+                    }
+                    .onEnded { _ in
+                        onDragEnded()
+                    }
+            )
+        } else {
+            leadingIcon(selectionTextColor: selectionTextColor)
+                .frame(width: 20, height: 28)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: handleClick)
+        }
     }
 
     /// Session icon with the pinned mark laid over its corner, so pinning
@@ -670,7 +702,7 @@ enum SessionNaming {
 
 // MARK: - Session Drag Reordering
 
-/// Six-dot grip shown on hover at the leading edge of draggable session rows.
+/// Six-dot grip shown on hover in place of the folder icon on draggable session rows.
 private struct SessionDragGrip: View {
     var body: some View {
         VStack(spacing: 2) {
@@ -684,213 +716,97 @@ private struct SessionDragGrip: View {
     }
 }
 
-private struct SessionRowDragModifier: ViewModifier {
-    let enabled: Bool
-    let provider: () -> NSItemProvider
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content.onDrag(provider)
-        } else {
-            content
-        }
-    }
-}
-
 @MainActor
 private final class SessionDragState: ObservableObject {
+    static let coordinateSpaceName = "remarc.sessions.list"
+    private static let rowPitch: CGFloat = 30 // 28pt row height + 2pt LazyVStack spacing
+
     @Published var draggingSessionID: UUID?
     @Published var orderedSessions: [Session]?
+    @Published var visualOffsetY: CGFloat = 0
 
-    private var cleanupTask: Task<Void, Never>?
-    private var isCommittingDrop = false
+    private var startGroupIndex: Int = 0
+    private var currentGroupIndex: Int = 0
+    private var groupCount: Int = 0
 
-    func beginDrag(sessionID: UUID, currentSessions: [Session]) {
-        cleanupTask?.cancel()
-        isCommittingDrop = false
-        draggingSessionID = sessionID
-        orderedSessions = currentSessions
-        debugLog("SessionSidebar: drag started session=\(sessionID.uuidString)")
-        cleanupTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(100))
-                guard let self, !Task.isCancelled else { return }
-                guard self.draggingSessionID != nil else { return }
-                if NSEvent.pressedMouseButtons & 1 == 0 {
-                    try? await Task.sleep(for: .milliseconds(250))
-                    guard !Task.isCancelled else { return }
-                    if let cancelledID = self.draggingSessionID, !self.isCommittingDrop {
-                        debugLog("SessionSidebar: drag cancelled reset session=\(cancelledID.uuidString)")
-                        withAnimation(.easeInOut(duration: 0.15)) {
-                            self.reset()
-                        }
-                    }
-                    return
-                }
-            }
-        }
-    }
-
-    func canDrop(onto targetSession: Session) -> Bool {
-        guard let draggedID = draggingSessionID,
-              let sessions = orderedSessions,
-              let dragged = sessions.first(where: { $0.id == draggedID }) else {
-            return false
-        }
-        return !dragged.isInbox && !targetSession.isInbox && dragged.isPinned == targetSession.isPinned
-    }
-
-    func previewMove(to targetSession: Session) {
-        guard let draggedID = draggingSessionID,
-              draggedID != targetSession.id,
-              var sessions = orderedSessions,
-              let fromIndex = sessions.firstIndex(where: { $0.id == draggedID }),
-              let toIndex = sessions.firstIndex(where: { $0.id == targetSession.id }) else {
-            return
-        }
-        let dragged = sessions[fromIndex]
-        guard !dragged.isInbox, !targetSession.isInbox, dragged.isPinned == targetSession.isPinned else {
-            return
-        }
-        withAnimation(.easeInOut(duration: 0.15)) {
-            let moved = sessions.remove(at: fromIndex)
-            sessions.insert(moved, at: toIndex)
-            orderedSessions = sessions
-        }
-    }
-
-    func beginCommit() {
-        isCommittingDrop = true
-    }
-
-    func commitDrop(draggedID: UUID, targetSession: Session? = nil, persistence: CommentStore) {
-        let hadPreview = orderedSessions != nil
-        let snapshot = orderedSessions ?? persistence.activeSessions
-        defer { reset() }
-        guard let dragged = snapshot.first(where: { $0.id == draggedID }),
-              !dragged.isInbox else {
-            return
-        }
-        if let targetSession {
-            guard !targetSession.isInbox, dragged.isPinned == targetSession.isPinned else {
+    func updateDrag(sessionID: UUID, translationY: CGFloat, currentSessions: [Session]) {
+        if draggingSessionID != sessionID {
+            guard let dragged = currentSessions.first(where: { $0.id == sessionID }),
+                  !dragged.isInbox else {
                 return
             }
-        } else {
-            guard hadPreview else { return }
+            let group = currentSessions.filter { !$0.isInbox && $0.isPinned == dragged.isPinned }
+            guard let startIdx = group.firstIndex(where: { $0.id == sessionID }),
+                  group.count > 1 else {
+                return
+            }
+            draggingSessionID = sessionID
+            orderedSessions = currentSessions
+            startGroupIndex = startIdx
+            currentGroupIndex = startIdx
+            groupCount = group.count
+            visualOffsetY = 0
+            debugLog("SessionSidebar: drag started session=\(sessionID.uuidString) startGroupIndex=\(startIdx)")
         }
-        let group = snapshot.filter { !$0.isInbox && $0.isPinned == dragged.isPinned }
-        let destination: Int?
-        if hadPreview {
-            destination = group.firstIndex(where: { $0.id == draggedID })
-        } else if let targetSession {
-            destination = group.firstIndex(where: { $0.id == targetSession.id })
-        } else {
-            destination = nil
+
+        guard draggingSessionID == sessionID,
+              var sessions = orderedSessions,
+              groupCount > 1 else {
+            return
         }
-        guard let destination else { return }
-        debugLog("SessionSidebar: commitDrop session=\(draggedID.uuidString) toGroupIndex=\(destination)")
-        persistence.moveSession(draggedID, toGroupIndex: destination)
+
+        // Keep the dragged row visually within its own group bounds (with a 6pt soft cushion).
+        let minTranslation = -CGFloat(startGroupIndex) * Self.rowPitch - 6
+        let maxTranslation = CGFloat(groupCount - 1 - startGroupIndex) * Self.rowPitch + 6
+        let clampedTranslation = min(max(translationY, minTranslation), maxTranslation)
+
+        let stepOffset = Int((clampedTranslation / Self.rowPitch).rounded())
+        let targetGroupIndex = max(0, min(groupCount - 1, startGroupIndex + stepOffset))
+        let newOffset = clampedTranslation - CGFloat(targetGroupIndex - startGroupIndex) * Self.rowPitch
+
+        if targetGroupIndex != currentGroupIndex,
+           let draggedIndex = sessions.firstIndex(where: { $0.id == sessionID }) {
+            let isPinned = sessions[draggedIndex].isPinned
+            let groupIndices = sessions.indices.filter { !sessions[$0].isInbox && sessions[$0].isPinned == isPinned }
+            if groupIndices.indices.contains(targetGroupIndex) {
+                let targetSessionIndex = groupIndices[targetGroupIndex]
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    let moved = sessions.remove(at: draggedIndex)
+                    sessions.insert(moved, at: targetSessionIndex)
+                    orderedSessions = sessions
+                    currentGroupIndex = targetGroupIndex
+                    visualOffsetY = newOffset
+                }
+                return
+            }
+        }
+
+        visualOffsetY = newOffset
     }
 
-    func reset() {
-        cleanupTask?.cancel()
-        cleanupTask = nil
-        isCommittingDrop = false
+    func endDrag(persistence: CommentStore) {
+        guard let draggedID = draggingSessionID else { return }
+        let destination = currentGroupIndex
+        if destination != startGroupIndex {
+            debugLog("SessionSidebar: commitDrop session=\(draggedID.uuidString) toGroupIndex=\(destination)")
+            persistence.moveSession(draggedID, toGroupIndex: destination)
+        } else {
+            debugLog("SessionSidebar: drag ended unchanged session=\(draggedID.uuidString)")
+        }
+        withAnimation(.easeOut(duration: 0.12)) {
+            reset(logCancel: false)
+        }
+    }
+
+    func reset(logCancel: Bool = true) {
+        if logCancel, let cancelledID = draggingSessionID {
+            debugLog("SessionSidebar: drag cancelled reset session=\(cancelledID.uuidString)")
+        }
         draggingSessionID = nil
         orderedSessions = nil
-    }
-}
-
-@MainActor
-private struct SessionListDropDelegate: DropDelegate {
-    let isDragEnabled: Bool
-    let dragState: SessionDragState
-    let persistence: CommentStore
-
-    func validateDrop(info: DropInfo) -> Bool {
-        isDragEnabled
-            && info.hasItemsConforming(to: [.plainText])
-            && dragState.draggingSessionID != nil
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard isDragEnabled, dragState.draggingSessionID != nil else {
-            return DropProposal(operation: .forbidden)
-        }
-        return DropProposal(operation: .move)
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        guard isDragEnabled,
-              dragState.draggingSessionID != nil,
-              let provider = info.itemProviders(for: [.plainText]).first else {
-            return false
-        }
-        dragState.beginCommit()
-        let dragState = self.dragState
-        let persistence = self.persistence
-        _ = provider.loadObject(ofClass: NSString.self) { object, _ in
-            let payload = object as? String
-            let draggedID = payload.flatMap(SessionOrderingPolicy.sessionID(fromDragPayload:))
-            Task { @MainActor in
-                if let draggedID {
-                    dragState.commitDrop(draggedID: draggedID, persistence: persistence)
-                } else {
-                    dragState.reset()
-                }
-            }
-        }
-        return true
-    }
-}
-
-@MainActor
-private struct SessionReorderDropDelegate: DropDelegate {
-    let targetSession: Session
-    let isDragEnabled: Bool
-    let dragState: SessionDragState
-    let persistence: CommentStore
-
-    func validateDrop(info: DropInfo) -> Bool {
-        isDragEnabled
-            && info.hasItemsConforming(to: [.plainText])
-            && dragState.canDrop(onto: targetSession)
-    }
-
-    func dropEntered(info: DropInfo) {
-        guard isDragEnabled else { return }
-        dragState.previewMove(to: targetSession)
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard isDragEnabled, dragState.canDrop(onto: targetSession) else {
-            return DropProposal(operation: .forbidden)
-        }
-        return DropProposal(operation: .move)
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        guard isDragEnabled,
-              dragState.canDrop(onto: targetSession),
-              let provider = info.itemProviders(for: [.plainText]).first else {
-            dragState.reset()
-            return false
-        }
-        dragState.beginCommit()
-        let dragState = self.dragState
-        let targetSession = self.targetSession
-        let persistence = self.persistence
-        _ = provider.loadObject(ofClass: NSString.self) { object, _ in
-            let payload = object as? String
-            let draggedID = payload.flatMap(SessionOrderingPolicy.sessionID(fromDragPayload:))
-            Task { @MainActor in
-                if let draggedID {
-                    dragState.commitDrop(draggedID: draggedID, targetSession: targetSession, persistence: persistence)
-                } else {
-                    dragState.reset()
-                }
-            }
-        }
-        return true
+        visualOffsetY = 0
+        startGroupIndex = 0
+        currentGroupIndex = 0
+        groupCount = 0
     }
 }
