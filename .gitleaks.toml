@@ -9,7 +9,7 @@ paths = [
   '''^signing/development\.p12$''',
   # Webhook signing tests use whsec_dGVzdHNlY3JldA== - base64 of the literal
   # string "testsecret", a deliberate fixture, not a credential.
-  '''app/RemarcPackage/Tests/RemarcFeatureTests/WebhookTests\.swift''',
+  '''app/RemarcPackage/Tests/RemarcFeatureTests/Features/Integrations/WebhookTests\.swift''',
 ]
 regexes = [
   # Cross-language OMP lease fixtures use this obvious repeated hex value for
