@@ -204,8 +204,8 @@ package extension Color {
     /// Subtle column tray background for the two-column kanban board.
     public static func remarcBoardColumnSurface(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark
-            ? Color.white.opacity(0.035)
-            : Color.black.opacity(0.03)
+            ? Color.white.opacity(0.05)
+            : Color.black.opacity(0.045)
     }
 
     public static func remarcSyncBorder(for colorScheme: ColorScheme) -> Color {

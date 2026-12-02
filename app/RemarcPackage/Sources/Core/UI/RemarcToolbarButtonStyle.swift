@@ -5,12 +5,14 @@ import SwiftUI
 package struct RemarcToolbarButtonStyle: ButtonStyle {
     package init(prominent: Bool = false, isActive: Bool = false,
                  isWorking: Bool = false, attentionTint: Color? = nil,
-                 tint: Color? = nil) {
+                 tint: Color? = nil, minWidth: CGFloat = 30, height: CGFloat = 28) {
         self.prominent = prominent
         self.isActive = isActive
         self.isWorking = isWorking
         self.attentionTint = attentionTint
         self.tint = tint
+        self.minWidth = minWidth
+        self.height = height
     }
 
     private let prominent: Bool
@@ -18,6 +20,8 @@ package struct RemarcToolbarButtonStyle: ButtonStyle {
     private let isWorking: Bool
     private let attentionTint: Color?
     private let tint: Color?
+    private let minWidth: CGFloat
+    private let height: CGFloat
 
     package func makeBody(configuration: Configuration) -> some View {
         ToolbarButtonBody(
@@ -27,6 +31,8 @@ package struct RemarcToolbarButtonStyle: ButtonStyle {
             isWorking: isWorking,
             attentionTint: attentionTint,
             tint: tint,
+            minWidth: minWidth,
+            height: height,
             isPressed: configuration.isPressed
         )
     }
@@ -39,6 +45,8 @@ private struct ToolbarButtonBody<Label: View>: View {
     let isWorking: Bool
     let attentionTint: Color?
     let tint: Color?
+    let minWidth: CGFloat
+    let height: CGFloat
     let isPressed: Bool
 
     @Environment(\.colorScheme) private var colorScheme
@@ -86,7 +94,7 @@ private struct ToolbarButtonBody<Label: View>: View {
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(foreground)
             .tint(foreground)
-            .frame(minWidth: 30, minHeight: 28, maxHeight: 28)
+            .frame(minWidth: minWidth, minHeight: height, maxHeight: height)
             .background {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(fill)

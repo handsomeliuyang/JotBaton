@@ -169,12 +169,13 @@ struct PopoverContentView: View {
                maxWidth: fillWidth ? .infinity : nil)
         .overlay(alignment: .topTrailing) {
             if popoverController.isDetached {
+                let isBarHeaderVisible = showingHistory || isSearching
                 headerButton(icon: detachedController.isPinned ? "pin.fill" : "pin") {
                     detachedController.togglePin()
                 }
                 .help(detachedController.isPinned ? L10n.tr("Unpin window") : L10n.tr("Pin window"))
-                .padding(.top, 4 + topInset)
-                .padding(.trailing, 10)
+                .padding(.top, (isBarHeaderVisible ? 9 : 15) + topInset)
+                .padding(.trailing, isBarHeaderVisible ? 10 : 16)
                 .ignoresSafeArea()
             }
         }
@@ -286,10 +287,8 @@ struct PopoverContentView: View {
             } else {
                 if isSearching {
                     searchHeader(model: model)
-                } else {
-                    boardHeader(columns: model.columns)
+                    Divider()
                 }
-                Divider()
                 CloudSyncBanner()
 
                 if !searchTerms.isEmpty {
@@ -317,21 +316,7 @@ struct PopoverContentView: View {
         .background(searchShortcut)
     }
 
-    // MARK: - Board Header
-
-    private func boardHeader(columns: [BoardColumn]) -> some View {
-        HStack(spacing: WorkspaceMetrics.boardColumnSpacing) {
-            ForEach(Array(columns.enumerated()), id: \.element.id) { index, column in
-                boardColumnHeader(
-                    column,
-                    reservePinSpace: popoverController.isDetached && index == columns.count - 1
-                )
-                .frame(maxWidth: .infinity)
-            }
-        }
-        .padding(.horizontal, WorkspaceMetrics.boardPadding)
-        .frame(height: Self.headerHeight)
-    }
+    // MARK: - Board Column Header
 
     private func boardColumnHeader(_ column: BoardColumn, reservePinSpace: Bool) -> some View {
         let statusColor = CommentStatus.color(for: column.kind.targetStatus, colorScheme: colorScheme)
@@ -363,8 +348,9 @@ struct PopoverContentView: View {
 
             columnHeaderActions(for: column)
         }
-        .padding(.leading, 4)
-        .padding(.trailing, reservePinSpace ? 36 : 4)
+        .padding(.leading, 10)
+        .padding(.trailing, reservePinSpace ? 40 : 10)
+        .frame(height: 36)
     }
 
     @ViewBuilder
@@ -686,21 +672,24 @@ struct PopoverContentView: View {
 
     private func boardBody(columns: [BoardColumn]) -> some View {
         HStack(spacing: WorkspaceMetrics.boardColumnSpacing) {
-            ForEach(columns) { column in
+            ForEach(Array(columns.enumerated()), id: \.element.id) { index, column in
+                let reservePinSpace = popoverController.isDetached && !isSearching && index == columns.count - 1
                 BoardColumnView(
                     column: column,
                     colorScheme: colorScheme,
                     keyboardScrollTarget: keyboardScrollTarget,
                     cardDragState: cardDragState,
                     persistence: persistence,
+                    header: {
+                        boardColumnHeader(column, reservePinSpace: reservePinSpace)
+                    },
                     cardView: { comment in
                         boardDraggableCard(for: comment)
                     }
                 )
             }
         }
-        .padding(.horizontal, WorkspaceMetrics.boardPadding)
-        .padding(.vertical, 8)
+        .padding(WorkspaceMetrics.boardPadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -1320,7 +1309,13 @@ struct PopoverContentView: View {
                 }
             }
         }
-        .buttonStyle(RemarcToolbarButtonStyle(prominent: prominent, isWorking: isWorking, tint: tint))
+        .buttonStyle(RemarcToolbarButtonStyle(
+            prominent: prominent,
+            isWorking: isWorking,
+            tint: tint,
+            minWidth: 26,
+            height: 24
+        ))
         .accessibilityLabel(title)
     }
 
@@ -1353,13 +1348,14 @@ struct PopoverContentView: View {
 
 // MARK: - Board Column View
 
-private struct BoardColumnView<CardContent: View>: View {
+private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
     @ObservedObject private var localization = LocalizationManager.shared
     let column: BoardColumn
     let colorScheme: ColorScheme
     let keyboardScrollTarget: UUID?
     @ObservedObject var cardDragState: BoardCardDragState
     @ObservedObject var persistence: CommentStore
+    @ViewBuilder let header: () -> HeaderContent
     @ViewBuilder let cardView: (Comment) -> CardContent
 
     @State private var isDropTargeted = false
@@ -1382,6 +1378,12 @@ private struct BoardColumnView<CardContent: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            header()
+
+            Rectangle()
+                .fill(Color.remarcHairline(for: colorScheme))
+                .frame(height: 1)
+
             if showDropHighlight {
                 Text(L10n.tr("Drop to set as \(column.kind.title)"))
                     .font(.system(size: 11, weight: .medium))
@@ -1448,11 +1450,12 @@ private struct BoardColumnView<CardContent: View>: View {
                 .fill(Color.remarcBoardColumnSurface(for: colorScheme))
         )
         .overlay {
-            if showDropHighlight {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(statusColor, lineWidth: 1.5)
-                    .allowsHitTesting(false)
-            }
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(
+                    showDropHighlight ? statusColor : Color.remarcHairline(for: colorScheme),
+                    lineWidth: showDropHighlight ? 1.5 : 1
+                )
+                .allowsHitTesting(false)
         }
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .animation(.easeInOut(duration: 0.15), value: showDropHighlight)
