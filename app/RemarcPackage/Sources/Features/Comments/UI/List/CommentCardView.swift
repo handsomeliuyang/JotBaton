@@ -135,6 +135,14 @@ struct CommentCardView: View {
             FloatingEditorController.shared.showForEdit(comment: comment)
         }
         .contextMenu {
+            Button {
+                FloatingEditorController.shared.showForEdit(comment: comment)
+            } label: {
+                Label(L10n.tr("Edit"), systemImage: "pencil")
+            }
+
+            Divider()
+
             Menu {
                 ForEach(persistence.activeSessions) { session in
                     Button {
@@ -416,39 +424,91 @@ struct CommentCardView: View {
         }
     }
 
+    private func completeComment() {
+        guard !persistence.taskCompletionInFlight else { return }
+        let sessionID = comment.sessionID
+        let commentID = comment.id
+        let store = persistence
+        Task { @MainActor in
+            switch await store.completeComments(
+                in: sessionID,
+                scope: .inProgress,
+                commentIDs: [commentID]
+            ) {
+            case .failure(let error):
+                ToastManager.shared.show(error.userMessage)
+            case .success(let receipt):
+                guard receipt.count > 0 else { return }
+                ToastManager.shared.show(
+                    L10n.tr("Completed \(receipt.count) task\(receipt.count == 1 ? "" : "s")"),
+                    undo: {
+                        Task { @MainActor in
+                            switch await store.undoCompletion(receipt) {
+                            case .failure(let error):
+                                ToastManager.shared.show(error.userMessage)
+                            case .success(let count):
+                                if count == 0 {
+                                    ToastManager.shared.show(L10n.tr("Tasks or their session changed; nothing was undone"))
+                                } else {
+                                    ToastManager.shared.show(L10n.tr("Undid completion for \(count) task\(count == 1 ? "" : "s")"))
+                                }
+                            }
+                        }
+                    },
+                    duration: 5
+                )
+            }
+        }
+    }
+
     private func cardActions(compact: Bool) -> some View {
         let buttonSize: CGFloat = compact ? 20 : 22
         let spacing: CGFloat = compact ? 2 : 4
         let copyEmphasis: CardActionButton.Emphasis = compact ? .tinted : .neutral
-        let primaryEmphasis: CardActionButton.Emphasis = compact ? .softFill : .neutral
+        let deferredReturnEmphasis: CardActionButton.Emphasis = compact ? .softFill : .neutral
         let dangerEmphasis: CardActionButton.Emphasis = compact ? .tinted : .neutral
         return HStack(spacing: spacing) {
             if comment.status != .reusable {
                 cardActionButton(icon: "doc.on.doc", tooltip: L10n.tr("Copy"), tint: Color.remarcPrimary(for: colorScheme), size: buttonSize, emphasis: copyEmphasis) {
                     copyComment()
                 }
-                if comment.status == .deferred {
-                    cardActionButton(icon: "arrow.uturn.backward", tooltip: L10n.tr("Move back to Open"), tint: Color.remarcPrimary(for: colorScheme), size: buttonSize, emphasis: primaryEmphasis) {
-                        persistence.setCommentStatus(comment.id, to: .open)
-                        ToastManager.shared.show(L10n.tr("Moved to Open"))
-                    }
-                } else {
-                    cardActionButton(icon: "play.fill", tooltip: !comment.status.canStartDevelopment
-                                     ? L10n.tr("Set to Open before starting this comment") : L10n.tr("Copy and Start"),
-                                     tint: Color.remarcPrimary(for: colorScheme), size: buttonSize, emphasis: primaryEmphasis) {
+                switch comment.status {
+                case .open:
+                    cardActionButton(
+                        icon: "play.fill",
+                        tooltip: L10n.tr("Copy and Start"),
+                        tint: Color.remarcButtonBase(for: colorScheme),
+                        size: buttonSize,
+                        emphasis: .solid
+                    ) {
                         if ExportManager.shared.copyCommentAndStartDevelopment(comment) {
-                            ToastManager.shared.show(comment.status != .open
-                                                     ? L10n.tr("Copied to clipboard") : L10n.tr("Copied; set to In Progress"))
+                            ToastManager.shared.show(L10n.tr("Copied; set to In Progress"))
                         } else {
                             ToastManager.shared.show(L10n.tr("Copy failed; status unchanged"))
                         }
                     }
-                    .disabled(!comment.status.canStartDevelopment)
-                    .opacity(comment.status.canStartDevelopment ? 1 : 0.4)
+                case .inProgress:
+                    cardActionButton(
+                        icon: "checkmark.circle",
+                        tooltip: persistence.taskCompletionInFlight
+                            ? L10n.tr("Updating tasks...")
+                            : L10n.tr("Complete"),
+                        tint: Color.remarcWarningButtonFill(for: colorScheme),
+                        size: buttonSize,
+                        emphasis: .solid
+                    ) {
+                        completeComment()
+                    }
+                    .disabled(persistence.taskCompletionInFlight)
+                    .opacity(persistence.taskCompletionInFlight ? 0.45 : 1)
+                case .deferred:
+                    cardActionButton(icon: "arrow.uturn.backward", tooltip: L10n.tr("Move back to Open"), tint: Color.remarcPrimary(for: colorScheme), size: buttonSize, emphasis: deferredReturnEmphasis) {
+                        persistence.setCommentStatus(comment.id, to: .open)
+                        ToastManager.shared.show(L10n.tr("Moved to Open"))
+                    }
+                case .reusable, .resolved:
+                    EmptyView()
                 }
-            }
-            cardActionButton(icon: "pencil", tooltip: L10n.tr("Edit"), tint: Color.remarcPrimary(for: colorScheme), size: buttonSize) {
-                FloatingEditorController.shared.showForEdit(comment: comment)
             }
             cardActionButton(icon: "folder", tooltip: L10n.tr("Move to\u{2026}"), tint: Color.remarcPrimary(for: colorScheme), size: buttonSize) {
                 if isMoveDropdownOpen {
@@ -677,6 +737,7 @@ struct CardActionButton: View {
         case neutral
         case tinted
         case softFill
+        case solid
     }
 
     @ObservedObject private var localization = LocalizationManager.shared
@@ -696,6 +757,8 @@ struct CardActionButton: View {
             return isHovered ? tint : .primary.opacity(0.45)
         case .tinted, .softFill:
             return tint
+        case .solid:
+            return .white
         }
     }
 
@@ -710,18 +773,29 @@ struct CardActionButton: View {
                 return tint.opacity(colorScheme == .dark ? 0.28 : 0.20)
             }
             return tint.opacity(colorScheme == .dark ? 0.18 : 0.12)
+        case .solid:
+            return tint
         }
     }
 
     var body: some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 11))
+                .font(.system(
+                    size: emphasis == .solid ? 10.5 : 11,
+                    weight: emphasis == .solid ? .semibold : .regular
+                ))
                 .foregroundStyle(foregroundColor)
                 .frame(width: size, height: size)
                 .background(
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(backgroundColor)
+                        .overlay {
+                            if emphasis == .solid && isHovered {
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(Color.white.opacity(0.12))
+                            }
+                        }
                 )
                 .contentShape(Rectangle())
         }

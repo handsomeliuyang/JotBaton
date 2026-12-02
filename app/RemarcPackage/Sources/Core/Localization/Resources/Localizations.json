@@ -207,6 +207,7 @@
   "Comments moved to History, along with their images and attachments, are removed when the retention period ends.": "移入历史的评论及其图片、附件将在保留期结束后清理。",
   "Comments nobody has started on": "尚未开始处理的评论",
   "Comments set aside and skipped when starting": "暂时保留，启动时跳过的评论",
+  "Complete": "完成",
   "Complete in-progress tasks": "完成进行中任务",
   "Complete visible in-progress tasks ({0})": "完成当前列表中显示的进行中任务（{0} 项）",
   "Completed comment: {0}": "已完成评论：{0}",
