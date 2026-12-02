@@ -1,117 +1,150 @@
 import CoreLocalization
 import Foundation
 
-/// List display mode: task workflow or reusable Snippets.
+/// Board display mode.
+/// - `tasks`: Open | In Progress columns.
+/// - `snippets`: On Hold | Snippets columns (rawValue kept as `"snippets"` for storage compatibility).
 public enum CommentListMode: String, Sendable {
     case tasks, snippets
 }
 
-/// Status buckets offered by the task list filter bar. Plain clicks solo a bucket
-/// (clicking the soloed one restores `taskDefault`); additive clicks combine buckets
-/// and fall back to `taskDefault` when emptied. Snippets have their own list mode.
-public enum CommentStatusFilter: String, CaseIterable, Sendable {
+/// Column kinds shown in the two-column kanban board.
+public enum BoardColumnKind: Hashable, Sendable {
     case open
-    case reusable = "handedOff"
     case inProgress
     case deferred
-
-    /// UI display order for the task list filter bar.
-    /// Kept separate from `allCases` so persisted filter storage stays unchanged.
-    public static let displayOrder: [CommentStatusFilter] = [.open, .inProgress, .deferred]
-
-    /// Default selection in Tasks mode; selection is never empty.
-    public static let taskDefault: Set<CommentStatusFilter> = [.open, .inProgress]
+    case snippets
 
     public var title: String {
         switch self {
         case .open: return L10n.tr("Open")
-        case .reusable: return L10n.tr("Snippets")
         case .inProgress: return L10n.tr("In Progress")
         case .deferred: return L10n.tr("On Hold")
+        case .snippets: return L10n.tr("Snippets")
         }
     }
 
     public var help: String {
         switch self {
         case .open: return L10n.tr("Comments nobody has started on")
-        case .reusable: return L10n.tr("Copied text you reuse often")
         case .inProgress: return L10n.tr("Comments currently in development")
         case .deferred: return L10n.tr("Comments set aside and skipped when starting")
+        case .snippets: return L10n.tr("Click Copy on a card to use it; its status stays the same")
         }
     }
 
-    /// Phrase for empty states, e.g. "No in-progress comments".
-    public var emptyStateTitle: String {
+    public var emptyText: String {
         switch self {
         case .open: return L10n.tr("No open comments")
-        case .reusable: return L10n.tr("No snippets in this session")
         case .inProgress: return L10n.tr("No in-progress comments")
         case .deferred: return L10n.tr("No comments on hold")
+        case .snippets: return L10n.tr("No snippets in this session")
         }
     }
 
-    public func includes(_ status: CommentStatus) -> Bool {
+    public var targetStatus: CommentStatus {
         switch self {
-        case .open: return status == .open
-        case .reusable: return status == .reusable
-        case .inProgress: return status == .inProgress
-        case .deferred: return status == .deferred
+        case .open: return .open
+        case .inProgress: return .inProgress
+        case .deferred: return .deferred
+        case .snippets: return .reusable
         }
     }
 
-    /// Reads a selection persisted by `storageValue(of:)`, ignoring unknown entries.
-    public static func selection(from storageValue: String) -> Set<CommentStatusFilter> {
-        Set(storageValue.split(separator: ",").compactMap { CommentStatusFilter(rawValue: String($0)) })
-    }
-
-    /// Stored selection for the task list: drops Snippets (they have their own mode) and never returns empty.
-    public static func taskSelection(from storageValue: String) -> Set<CommentStatusFilter> {
-        var parsed = selection(from: storageValue)
-        parsed.remove(.reusable)
-        return parsed.isEmpty ? taskDefault : parsed
-    }
-
-    /// Plain click solos a status (clicking the soloed one restores the default);
-    /// additive (⌘) click toggles it, falling back to the default when emptied.
-    public static func pressing(
-        _ filter: CommentStatusFilter,
-        in selection: Set<CommentStatusFilter>,
-        additive: Bool
-    ) -> Set<CommentStatusFilter> {
-        let base = selection.subtracting([.reusable])
-        guard filter != .reusable else {
-            return base.isEmpty ? taskDefault : base
-        }
-        if additive {
-            var updated = base
-            if updated.contains(filter) {
-                updated.remove(filter)
-            } else {
-                updated.insert(filter)
-            }
-            return updated.isEmpty ? taskDefault : updated
-        }
-        if base == [filter] {
-            return taskDefault
-        }
-        return [filter]
-    }
-
-    public static func storageValue(of selection: Set<CommentStatusFilter>) -> String {
-        allCases.filter { selection.contains($0) }.map(\.rawValue).joined(separator: ",")
+    public var iconName: String {
+        targetStatus.iconName
     }
 }
 
-/// Pure list logic behind the comment panel: search matching, status counts,
-/// ordering and per-session grouping. Kept free of SwiftUI so it is testable.
+public struct BoardColumn: Identifiable, Sendable {
+    public let kind: BoardColumnKind
+    public let comments: [Comment]
+    public var id: BoardColumnKind { kind }
+
+    public init(kind: BoardColumnKind, comments: [Comment]) {
+        self.kind = kind
+        self.comments = comments
+    }
+}
+
+/// Pure list logic behind the comment panel: search matching, board column projection,
+/// status counts, ordering and per-session grouping. Kept free of SwiftUI so it is testable.
 public enum CommentListQuery {
     package static let searchOptions: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
 
+    public enum FocusDirection: Sendable {
+        case up, down, left, right
+    }
+
+    /// Two columns for the active board mode, excluding deleted and resolved comments.
+    public static func boardColumns(
+        in comments: [Comment],
+        mode: CommentListMode,
+        newestFirst: Bool
+    ) -> [BoardColumn] {
+        let retained = sorted(
+            comments.filter { !$0.isDeleted && $0.status != .resolved },
+            newestFirst: newestFirst
+        )
+        let kinds: [BoardColumnKind] = mode == .tasks ? [.open, .inProgress] : [.deferred, .snippets]
+        return kinds.map { kind in
+            BoardColumn(kind: kind, comments: retained.filter { $0.status == kind.targetStatus })
+        }
+    }
+
+    /// Moves keyboard focus across the two-column board.
+    /// Up/down moves within the active column; left/right switches to the adjacent column
+    /// at the same row index, clamped to the target column's last row.
+    public static func nextFocusedCommentID(
+        current: UUID?,
+        direction: FocusDirection,
+        columns: [BoardColumn]
+    ) -> UUID? {
+        if let current {
+            for (colIndex, column) in columns.enumerated() {
+                if let rowIndex = column.comments.firstIndex(where: { $0.id == current }) {
+                    switch direction {
+                    case .up:
+                        let nextRow = max(0, rowIndex - 1)
+                        return column.comments[nextRow].id
+                    case .down:
+                        let nextRow = min(column.comments.count - 1, rowIndex + 1)
+                        return column.comments[nextRow].id
+                    case .left:
+                        let targetCol = colIndex - 1
+                        guard columns.indices.contains(targetCol), !columns[targetCol].comments.isEmpty else {
+                            return current
+                        }
+                        let clampedRow = min(rowIndex, columns[targetCol].comments.count - 1)
+                        return columns[targetCol].comments[clampedRow].id
+                    case .right:
+                        let targetCol = colIndex + 1
+                        guard columns.indices.contains(targetCol), !columns[targetCol].comments.isEmpty else {
+                            return current
+                        }
+                        let clampedRow = min(rowIndex, columns[targetCol].comments.count - 1)
+                        return columns[targetCol].comments[clampedRow].id
+                    }
+                }
+            }
+        }
+
+        let nonEmptyColumns = columns.filter { !$0.comments.isEmpty }
+        guard !nonEmptyColumns.isEmpty else { return nil }
+        switch direction {
+        case .down, .left:
+            return nonEmptyColumns.first?.comments.first?.id
+        case .up:
+            return nonEmptyColumns.first?.comments.last?.id
+        case .right:
+            return nonEmptyColumns.last?.comments.first?.id
+        }
+    }
+
     /// The complete list after filtering, including cards outside the scroll viewport.
-    /// Nonempty searches retain the existing behavior of looking across all statuses.
+    /// Nonempty searches look across all statuses.
     public static func visibleComments(
         in comments: [Comment],
-        statuses: Set<CommentStatusFilter>,
         mode: CommentListMode = .tasks,
         terms: [String],
         sessionName: String?,
@@ -126,10 +159,9 @@ public enum CommentListQuery {
         }
         switch mode {
         case .snippets:
-            return matched.filter { $0.status == .reusable }
+            return matched.filter { $0.status == .deferred || $0.status == .reusable }
         case .tasks:
-            let taskComments = matched.filter { $0.status != .reusable }
-            return unresolvedFirst(filtered(taskComments, statuses: statuses))
+            return matched.filter { $0.status == .open || $0.status == .inProgress }
         }
     }
 
@@ -181,12 +213,6 @@ public enum CommentListQuery {
         return ranges
     }
 
-    /// Comments whose status falls in any selected bucket; an empty selection keeps all.
-    public static func filtered(_ comments: [Comment], statuses: Set<CommentStatusFilter>) -> [Comment] {
-        guard !statuses.isEmpty else { return comments }
-        return comments.filter { comment in statuses.contains { $0.includes(comment.status) } }
-    }
-
     /// Active work, then comments on hold, then resolved work; keep each part's order.
     public static func unresolvedFirst(_ comments: [Comment]) -> [Comment] {
         comments.filter { $0.status != .resolved && $0.status != .deferred }
@@ -196,16 +222,6 @@ public enum CommentListQuery {
 
     public static func sorted(_ comments: [Comment], newestFirst: Bool) -> [Comment] {
         comments.sorted { newestFirst ? $0.createdAt > $1.createdAt : $0.createdAt < $1.createdAt }
-    }
-
-    public static func counts(of comments: [Comment]) -> [CommentStatusFilter: Int] {
-        var counts: [CommentStatusFilter: Int] = [:]
-        for comment in comments {
-            for filter in CommentStatusFilter.allCases where filter.includes(comment.status) {
-                counts[filter, default: 0] += 1
-            }
-        }
-        return counts
     }
 
     /// Per-session status bucket counts for retained (non-deleted) comments.
@@ -240,9 +256,10 @@ public enum CommentListQuery {
         return counts
     }
 
-    /// Returns true when Snippets mode should yield back to Tasks because a new
-    /// non-snippet comment appeared in the same session or a non-snippet comment
-    /// was restored from History. Switching sessions keeps the current mode.
+    /// Returns true when the On Hold / Snippets view should yield back to Tasks because
+    /// a new Open or In Progress comment appeared in the same session or an Open/In Progress
+    /// comment was restored from History. Switching sessions or restoring On Hold/Snippet items
+    /// keeps the current view.
     public static func shouldReturnToTasks(
         mode: CommentListMode,
         previousSessionID: UUID?,
@@ -252,15 +269,16 @@ public enum CommentListQuery {
         restoredCommentID: UUID? = nil
     ) -> Bool {
         guard mode == .snippets else { return false }
+        let isTaskStatus: (CommentStatus) -> Bool = { $0 == .open || $0 == .inProgress }
         if let restoredCommentID {
             guard let restored = currentComments.first(where: { $0.id == restoredCommentID }) else {
                 return true
             }
-            return restored.status != .reusable
+            return isTaskStatus(restored.status)
         }
         guard let previousSessionID, previousSessionID == currentSessionID else { return false }
         return currentComments.contains { comment in
-            !previousCommentIDs.contains(comment.id) && comment.status != .reusable
+            !previousCommentIDs.contains(comment.id) && isTaskStatus(comment.status)
         }
     }
 

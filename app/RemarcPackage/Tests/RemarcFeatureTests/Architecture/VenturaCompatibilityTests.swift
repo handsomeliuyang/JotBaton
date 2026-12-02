@@ -16,12 +16,22 @@ final class VenturaCompatibilityTests: XCTestCase {
         }
         XCTAssertEqual(ArrowKeyNavigationView.direction(for: try event(125), firstResponder: nil), 1)
         XCTAssertEqual(ArrowKeyNavigationView.direction(for: try event(126), firstResponder: nil), -1)
+        XCTAssertNil(ArrowKeyNavigationView.direction(for: try event(123), firstResponder: nil))
+        XCTAssertNil(ArrowKeyNavigationView.direction(for: try event(124), firstResponder: nil))
+        XCTAssertEqual(ArrowKeyNavigationView.arrowDirection(for: try event(123), firstResponder: nil), .left)
+        XCTAssertEqual(ArrowKeyNavigationView.arrowDirection(for: try event(124), firstResponder: nil), .right)
+        XCTAssertEqual(ArrowKeyNavigationView.arrowDirection(for: try event(125), firstResponder: nil), .down)
+        XCTAssertEqual(ArrowKeyNavigationView.arrowDirection(for: try event(126), firstResponder: nil), .up)
         XCTAssertNil(ArrowKeyNavigationView.direction(for: try event(125), firstResponder: NSTextView()))
         XCTAssertNil(ArrowKeyNavigationView.direction(for: try event(126), firstResponder: NSTextField()))
+        XCTAssertNil(ArrowKeyNavigationView.arrowDirection(for: try event(123), firstResponder: NSTextField()))
+        XCTAssertNil(ArrowKeyNavigationView.arrowDirection(for: try event(124), firstResponder: NSTextView()))
         for flag: NSEvent.ModifierFlags in [.command, .option, .control, .shift] {
             XCTAssertNil(ArrowKeyNavigationView.direction(for: try event(125, flags: flag), firstResponder: nil))
+            XCTAssertNil(ArrowKeyNavigationView.arrowDirection(for: try event(123, flags: flag), firstResponder: nil))
         }
         XCTAssertNil(ArrowKeyNavigationView.direction(for: try event(53), firstResponder: nil))
+        XCTAssertNil(ArrowKeyNavigationView.arrowDirection(for: try event(53), firstResponder: nil))
     }
 
     func testToastPublishesShowReplacementAndDismissal() {

@@ -173,36 +173,34 @@ struct RequirementCopyTests {
             startDevelopment: { _ in Issue.record("A failed snippet copy must not change status") }))
     }
 
-    @Test("Status filters limit both clipboard actions without changing their status rules")
+    @Test("Board columns scope clipboard copy per column and start only Open comments")
     func filteredClipboardScope() throws {
         let session = Session(name: "Filtered")
         let comments = CommentStatus.allCases.enumerated().map { index, status in
             FeatureComments.Comment(type: .quickNote, commentText: "scope-marker-\(status.rawValue)", source: "test",
                 appBundleID: nil, createdAt: Date(timeIntervalSince1970: Double(index)), sessionID: session.id, status: status)
         }
-        let selections: [Set<CommentStatusFilter>] = [[.open, .inProgress], [.deferred], []]
-        for selection in selections {
-            let visible = CommentListQuery.visibleComments(in: comments, statuses: selection,
-                mode: .tasks, terms: [], sessionName: session.name, newestFirst: true)
+        let columns = CommentListQuery.boardColumns(in: comments, mode: .tasks, newestFirst: true)
+        for column in columns {
+            let scoped = column.comments
             let clipboard = TestTextClipboard()
             let copied = try #require(ExportManager.shared.copySessionToClipboard(
-                session, comments: visible, format: .markdown, to: clipboard))
-            #expect(Set(copied.commentIDs) == Set(visible.map(\.id)))
+                session, comments: scoped, format: .markdown, to: clipboard))
+            #expect(Set(copied.commentIDs) == Set(scoped.map(\.id)))
             for comment in comments {
-                #expect(clipboard.content?.contains(comment.commentText) == visible.contains { $0.id == comment.id })
+                #expect(clipboard.content?.contains(comment.commentText) == scoped.contains { $0.id == comment.id })
             }
 
-            var startedIDs: [UUID] = []
-            let eligible = visible.filter { $0.status.joinsBulkHandoff }
-            let receipt = ExportManager.shared.copySessionAndStartDevelopment(session, comments: visible, copy: { snapshot in
-                #expect(snapshot.map(\.id) == eligible.map(\.id))
-                for (original, exported) in zip(eligible, snapshot) {
-                    #expect(exported.status == (original.status == .open ? .inProgress : original.status))
-                }
-                return ExportReceipt(sessionID: session.id, comments: snapshot)
-            }, startDevelopment: { startedIDs = $0 })
-            #expect((receipt?.count ?? 0) == eligible.count)
-            #expect(startedIDs == visible.filter { $0.status == .open }.map(\.id))
+            if column.kind == .open {
+                var startedIDs: [UUID] = []
+                let receipt = ExportManager.shared.copySessionAndStartDevelopment(session, comments: scoped, copy: { snapshot in
+                    #expect(snapshot.map(\.id) == scoped.map(\.id))
+                    #expect(snapshot.allSatisfy { $0.status == .inProgress })
+                    return ExportReceipt(sessionID: session.id, comments: snapshot)
+                }, startDevelopment: { startedIDs = $0 })
+                #expect((receipt?.count ?? 0) == scoped.count)
+                #expect(startedIDs == scoped.map(\.id))
+            }
         }
     }
 

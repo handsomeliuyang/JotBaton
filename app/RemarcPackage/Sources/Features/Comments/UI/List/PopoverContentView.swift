@@ -41,8 +41,6 @@ struct PopoverContentView: View {
     @State private var isHistorySearching = false
     @State private var historySortNewestFirst = true
     @State private var historyTab: HistoryTab = .comments
-    /// Selected task status chips, comma-separated; empty migrates to the default task selection.
-    @AppStorage("commentListStatusFilters") private var statusFilterStorage = ""
     @AppStorage("commentListMode") private var listModeStorage = CommentListMode.tasks.rawValue
     @State private var observedCommentSnapshot: SessionCommentSnapshot?
     @State private var searchHiddenAt: Date?
@@ -60,15 +58,6 @@ struct PopoverContentView: View {
 
     private func setListMode(_ mode: CommentListMode) {
         listModeStorage = mode.rawValue
-    }
-
-    private var statusFilters: Set<CommentStatusFilter> {
-        CommentStatusFilter.taskSelection(from: statusFilterStorage)
-    }
-
-    private func pressStatusFilter(_ filter: CommentStatusFilter, additive: Bool) {
-        let selection = CommentStatusFilter.pressing(filter, in: statusFilters, additive: additive)
-        statusFilterStorage = CommentStatusFilter.storageValue(of: selection)
     }
 
     private enum HistoryTab: String {
@@ -89,12 +78,11 @@ struct PopoverContentView: View {
 
     // MARK: - Computed Comments
 
-    /// What the card list shows, derived once per render.
+    /// What the board or search list shows, derived once per render.
     private struct ListModel {
-        /// Comments to show, in on-screen order.
-        var comments: [Comment] = []
-        var counts: [CommentStatusFilter: Int] = [:]
-        var snippetCount = 0
+        var columns: [BoardColumn] = []
+        var searchResults: [Comment] = []
+        var sessionCounts = CommentListQuery.SessionCounts()
         var scopeIsEmpty = true
     }
 
@@ -109,13 +97,23 @@ struct PopoverContentView: View {
 
         var model = ListModel()
         model.scopeIsEmpty = scoped.isEmpty
-        model.counts = CommentListQuery.counts(of: scoped)
-        model.snippetCount = model.counts[.reusable] ?? 0
-
-        model.comments = CommentListQuery.visibleComments(
-            in: scoped, statuses: statusFilters, mode: listMode, terms: terms,
-            sessionName: sessionName, newestFirst: sortNewestFirst
+        if let activeID = persistence.appState.activeSessionID {
+            model.sessionCounts = CommentListQuery.sessionCounts(of: scoped)[activeID] ?? CommentListQuery.SessionCounts()
+        }
+        model.columns = CommentListQuery.boardColumns(
+            in: scoped,
+            mode: listMode,
+            newestFirst: sortNewestFirst
         )
+        if !terms.isEmpty {
+            model.searchResults = CommentListQuery.visibleComments(
+                in: scoped,
+                mode: listMode,
+                terms: terms,
+                sessionName: sessionName,
+                newestFirst: sortNewestFirst
+            )
+        }
         return model
     }
 
@@ -123,10 +121,10 @@ struct PopoverContentView: View {
         !persistence.activeComments.isEmpty
     }
 
-    /// Match the displayed IDs while preserving the existing chronological export order.
-    private func visibleActionComments(for model: ListModel) -> [Comment] {
-        let visibleIDs = Set(model.comments.map(\.id))
-        return persistence.activeComments.filter { visibleIDs.contains($0.id) }
+    /// Match a column's IDs while preserving the existing chronological export order.
+    private func chronologicalComments(for column: BoardColumn) -> [Comment] {
+        let columnIDs = Set(column.comments.map(\.id))
+        return persistence.activeComments.filter { columnIDs.contains($0.id) }
     }
 
     // MARK: - Body
@@ -187,9 +185,9 @@ struct PopoverContentView: View {
         .animation(.easeInOut(duration: 0.2), value: toastManager.currentToast?.id)
         // Material background, rounded corners, and shadow provided by
         // NSVisualEffectView + maskImage in MenuBarPopoverController
-        .remarcArrowKeys { direction in
+        .remarcArrowKeys(onDirection: { direction in
             moveFocus(direction: direction, in: model)
-        }
+        })
         .onRemarcChange(of: popoverController.isVisible) { visible in
             if visible {
                 if let hiddenAt = searchHiddenAt, Date().timeIntervalSince(hiddenAt) > Self.searchRetention {
@@ -238,6 +236,10 @@ struct PopoverContentView: View {
             focusedCommentID = nil
             keyboardScrollTarget = nil
         }
+        .onRemarcChange(of: listModeStorage) { _ in
+            focusedCommentID = nil
+            keyboardScrollTarget = nil
+        }
     }
 
     /// All comment/history controls keep the original pane width; session
@@ -260,15 +262,17 @@ struct PopoverContentView: View {
                 if isSearching {
                     searchHeader(model: model)
                 } else {
-                    normalHeader(model: model)
+                    boardHeader(columns: model.columns)
                 }
                 Divider()
                 CloudSyncBanner()
 
-                if model.scopeIsEmpty && listMode == .tasks && !isSearching {
+                if !searchTerms.isEmpty {
+                    cardList(model)
+                } else if model.scopeIsEmpty && !isSearching {
                     emptyState
                 } else {
-                    cardList(model)
+                    boardBody(columns: model.columns)
                 }
 
                 if hasComments && !isSearching {
@@ -288,83 +292,120 @@ struct PopoverContentView: View {
         .background(searchShortcut)
     }
 
-    // MARK: - Normal Header
+    // MARK: - Board Header
 
-    private func normalHeader(model: ListModel) -> some View {
-        HStack(spacing: 6) {
-            statusFilterGroup(counts: model.counts)
-
-            Rectangle()
-                .fill(Color.remarcHairline(for: colorScheme))
-                .frame(width: 1, height: 18)
-
-            SnippetsModeButton(
-                count: model.snippetCount,
-                isSelected: listMode == .snippets,
-                colorScheme: colorScheme
-            ) {
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    setListMode(listMode == .snippets ? .tasks : .snippets)
-                }
-            }
-
-            Spacer(minLength: 0)
-
-            HStack(spacing: 4) {
-                headerButton(icon: "magnifyingglass", action: startSearch)
-                    .help(L10n.tr("Search this session") + " (⌘F)")
-                    .accessibilityLabel(L10n.tr("Search this session"))
-                    .accessibilityIdentifier("remarc.comments.search.open")
-
-                creationButtons
+    private func boardHeader(columns: [BoardColumn]) -> some View {
+        HStack(spacing: WorkspaceMetrics.boardColumnSpacing) {
+            ForEach(Array(columns.enumerated()), id: \.element.id) { index, column in
+                boardColumnHeader(
+                    column,
+                    reservePinSpace: popoverController.isDetached && index == columns.count - 1
+                )
+                .frame(maxWidth: .infinity)
             }
         }
-        .padding(.leading, 10)
-        .padding(.trailing, popoverController.isDetached ? 46 : 14)
+        .padding(.horizontal, WorkspaceMetrics.boardPadding)
         .frame(height: Self.headerHeight)
     }
 
-    @ViewBuilder
-    private func statusFilterGroup(counts: [CommentStatusFilter: Int]) -> some View {
-        let isTasks = listMode == .tasks
-        let chips = HStack(spacing: 2) {
-            ForEach(CommentStatusFilter.displayOrder, id: \.self) { filter in
-                StatusFilterChip(
-                    filter: filter,
-                    count: counts[filter] ?? 0,
-                    isSelected: statusFilters.contains(filter),
-                    colorScheme: colorScheme,
-                    isInteractive: isTasks
-                ) {
-                    let additive = NSEvent.modifierFlags.contains(.command)
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        pressStatusFilter(filter, additive: additive)
-                    }
-                }
+    private func boardColumnHeader(_ column: BoardColumn, reservePinSpace: Bool) -> some View {
+        let statusColor = CommentStatus.color(for: column.kind.targetStatus, colorScheme: colorScheme)
+        return HStack(spacing: 5) {
+            HStack(spacing: 5) {
+                Image(systemName: column.kind.iconName)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(statusColor)
+                Text(column.kind.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.88))
+                    .lineLimit(1)
+                Text("\(column.comments.count)")
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(column.comments.isEmpty ? AnyShapeStyle(.primary.opacity(0.35)) : AnyShapeStyle(statusColor))
+                    .padding(.horizontal, 5)
+                    .frame(minWidth: 18, minHeight: 16)
+                    .background(
+                        Capsule().fill(column.comments.isEmpty
+                            ? Color.remarcNeutralFill(for: colorScheme)
+                            : statusColor.opacity(colorScheme == .dark ? 0.16 : 0.12))
+                    )
+                    .fixedSize()
             }
-        }
-        .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.remarcFilterTray(for: colorScheme))
-        )
+            .help(column.kind.help)
 
-        if isTasks {
-            chips
-        } else {
-            Button {
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    setListMode(.tasks)
+            Spacer(minLength: 4)
+
+            columnHeaderActions(for: column)
+        }
+        .padding(.leading, 4)
+        .padding(.trailing, reservePinSpace ? 36 : 4)
+    }
+
+    @ViewBuilder
+    private func columnHeaderActions(for column: BoardColumn) -> some View {
+        let disabled = column.comments.isEmpty || persistence.taskCompletionInFlight
+        switch column.kind {
+        case .open:
+            let count = column.comments.count
+            let startAccessibilityLabel = count > 0
+                ? L10n.tr("Copy and Start (\(count) open)")
+                : L10n.tr("Copy and Start")
+            HStack(spacing: 4) {
+                columnActionButton(icon: "doc.on.doc", title: L10n.tr("Copy this column")) {
+                    copyAll(comments: chronologicalComments(for: column))
                 }
-            } label: {
-                chips
-                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .help(L10n.tr("Copy this column"))
+                .disabled(disabled)
+                .accessibilityIdentifier("remarc.column.open.copy")
+
+                columnActionButton(
+                    icon: "play.fill",
+                    title: startAccessibilityLabel,
+                    count: count > 0 ? count : nil,
+                    prominent: true
+                ) {
+                    copyAllAndStartDevelopment(comments: chronologicalComments(for: column))
+                }
+                .help(L10n.tr("Copy Open comments and set them to In Progress"))
+                .disabled(disabled)
+                .accessibilityIdentifier("remarc.column.open.start")
             }
-            .buttonStyle(.plain)
-            .opacity(0.5)
-            .help(L10n.tr("Back to tasks"))
-            .accessibilityLabel(L10n.tr("Back to tasks"))
-            .accessibilityIdentifier("remarc.comments.tasks.back")
+
+        case .inProgress:
+            let count = column.comments.count
+            let completeAccessibilityLabel = persistence.taskCompletionInFlight
+                ? L10n.tr("Updating tasks...")
+                : (count > 0
+                   ? L10n.tr("Complete visible in-progress tasks (\(count))")
+                   : L10n.tr("Complete in-progress tasks"))
+            HStack(spacing: 4) {
+                columnActionButton(icon: "doc.on.doc", title: L10n.tr("Copy this column")) {
+                    copyAll(comments: chronologicalComments(for: column))
+                }
+                .help(L10n.tr("Copy this column"))
+                .disabled(disabled)
+                .accessibilityIdentifier("remarc.column.inProgress.copy")
+
+                columnActionButton(
+                    icon: "checkmark.circle",
+                    title: completeAccessibilityLabel,
+                    count: count > 0 ? count : nil,
+                    isWorking: persistence.taskCompletionInFlight,
+                    tint: Color.remarcWarning(for: colorScheme)
+                ) {
+                    let ids = Set(column.comments.map(\.id))
+                    completeTasks(scope: .inProgress, commentIDs: ids)
+                }
+                .help(persistence.taskCompletionInFlight
+                      ? L10n.tr("Updating tasks...")
+                      : L10n.tr("Complete visible in-progress tasks (\(count))"))
+                .disabled(disabled)
+                .accessibilityIdentifier("remarc.column.inProgress.complete")
+            }
+
+        case .deferred, .snippets:
+            EmptyView()
         }
     }
 
@@ -539,11 +580,9 @@ struct PopoverContentView: View {
                 onClose: closeSearch,
                 onSubmit: { openSelectedComment(in: model) }
             )
-                .modifier(SearchFieldArrowKeys(onMove: { direction in
-                    moveFocus(direction: direction, in: model)
+                .modifier(SearchFieldArrowKeys(onMove: { delta in
+                    moveFocus(direction: delta > 0 ? .down : .up, in: model)
                 }))
-
-            creationButtons
         }
         .padding(.horizontal, 14)
         .frame(height: Self.headerHeight)
@@ -598,7 +637,7 @@ struct PopoverContentView: View {
 
     /// Enter in the search field opens the keyboard-selected card, or the first hit.
     private func openSelectedComment(in model: ListModel) {
-        let target = model.comments.first { $0.id == focusedCommentID } ?? model.comments.first
+        let target = model.searchResults.first { $0.id == focusedCommentID } ?? model.searchResults.first
         if let target {
             FloatingEditorController.shared.showForEdit(comment: target)
         }
@@ -618,23 +657,86 @@ struct PopoverContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Card List
+    // MARK: - Board Body
+
+    private func boardBody(columns: [BoardColumn]) -> some View {
+        HStack(spacing: WorkspaceMetrics.boardColumnSpacing) {
+            ForEach(columns) { column in
+                boardColumnView(column)
+            }
+        }
+        .padding(.horizontal, WorkspaceMetrics.boardPadding)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func boardColumnView(_ column: BoardColumn) -> some View {
+        ZStack {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(column.comments) { comment in
+                            commentCard(for: comment)
+                                .id(comment.id)
+                        }
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    // Attach inside each column's document so the bridge finds this
+                    // exact scroll view when the pointer is over a column or thumbnail.
+                    .background(MouseWheelScrolling(commentIDs: column.comments.map(\.id)))
+                }
+                .scrollIndicators(.never)
+                .background(ScrollerHider())
+                .onRemarcChange(of: keyboardScrollTarget) { target in
+                    guard let target, column.comments.contains(where: { $0.id == target }) else { return }
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        proxy.scrollTo(target)
+                    }
+                }
+            }
+
+            if column.comments.isEmpty {
+                Text(column.kind.emptyText)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.primary.opacity(0.4))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.remarcBoardColumnSurface(for: colorScheme))
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    // MARK: - Search Card List
 
     private func cardList(_ model: ListModel) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 8) {
-                    ForEach(model.comments) { comment in
+                    ForEach(model.searchResults) { comment in
                         commentCard(for: comment)
+                            .id(comment.id)
                     }
-                    cardListFooter(model)
+                    if model.searchResults.isEmpty {
+                        Text(L10n.tr("No matching comments"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.primary.opacity(0.45))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 20)
+                    }
                 }
                 .padding(.horizontal, 10)
                 .padding(.top, 6)
                 .padding(.bottom, 8)
                 // Attach inside the document so the bridge finds this exact
                 // scroll view, including when the pointer is over a thumbnail.
-                .background(MouseWheelScrolling(commentIDs: model.comments.map(\.id)))
+                .background(MouseWheelScrolling(commentIDs: model.searchResults.map(\.id)))
             }
             .scrollIndicators(.never)
             .background(ScrollerHider())
@@ -645,50 +747,6 @@ struct PopoverContentView: View {
                 }
             }
         }
-    }
-
-    @ViewBuilder
-    private func cardListFooter(_ model: ListModel) -> some View {
-        if model.comments.isEmpty {
-            filteredEmptyState
-        }
-    }
-
-    @ViewBuilder
-    private var filteredEmptyState: some View {
-        if listMode == .snippets && searchTerms.isEmpty {
-            VStack(spacing: 4) {
-                Text(L10n.tr("No snippets in this session"))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.primary.opacity(0.55))
-                Text(L10n.tr("Choose \"Snippet\" from any card's status menu"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.primary.opacity(0.40))
-            }
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 24)
-            .padding(.horizontal, 16)
-        } else {
-            Text(emptyFilterMessage)
-                .font(.system(size: 12))
-                .foregroundStyle(.primary.opacity(0.45))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 20)
-        }
-    }
-
-    private var emptyFilterMessage: String {
-        let selection = statusFilters
-        if searchTerms.isEmpty {
-            if selection.count == 1, let only = selection.first {
-                return only.emptyStateTitle
-            }
-            if selection == CommentStatusFilter.taskDefault {
-                return L10n.tr("No open or in-progress tasks in this session")
-            }
-        }
-        return L10n.tr("No matching comments")
     }
 
     private func commentCard(for comment: Comment) -> some View {
@@ -717,62 +775,51 @@ struct PopoverContentView: View {
     }
 
     private func footer(model: ListModel) -> some View {
-        let comments = visibleActionComments(for: model)
-        let visibleActionsDisabled = sessionActionsDisabled || comments.isEmpty
-        let startCount = comments.filter { $0.status == .open }.count
-        let inProgressTaskCount = comments.filter { $0.status == .inProgress }.count
-        let startBadgeCount = !showingHistory && startCount > 0 ? startCount : nil
-        let completeBadgeCount = !showingHistory && inProgressTaskCount > 0 ? inProgressTaskCount : nil
-        let startAccessibilityLabel = startCount > 0
-            ? L10n.tr("Copy and Start (\(startCount) open)")
-            : L10n.tr("Copy and Start")
-        let completeAccessibilityLabel = persistence.taskCompletionInFlight
-            ? L10n.tr("Updating tasks...")
-            : (inProgressTaskCount > 0
-               ? L10n.tr("Complete visible in-progress tasks (\(inProgressTaskCount))")
-               : L10n.tr("Complete in-progress tasks"))
+        let modeSwitchDisabled = isSearching || showingHistory
+        let tasksCount = model.sessionCounts.active
+        let secondaryCount = model.sessionCounts.deferred + model.sessionCounts.snippets
+
         return HStack(spacing: 6) {
-            if listMode == .snippets && !showingHistory && !isSearching {
-                Text(L10n.tr("Click Copy on a card to use it; its status stays the same"))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.9)
-                    .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28, alignment: .leading)
-            } else {
-                primaryFooterButton(icon: "doc.on.doc", title: L10n.tr("Copy All")) {
-                    copyAll(comments: comments)
+            HStack(spacing: 2) {
+                boardModeButton(
+                    title: L10n.tr("Tasks"),
+                    count: tasksCount,
+                    isSelected: listMode == .tasks,
+                    isDisabled: modeSwitchDisabled
+                ) {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        setListMode(.tasks)
+                    }
                 }
-                .help(L10n.tr("Copy all visible comments"))
-                .disabled(visibleActionsDisabled)
-                .accessibilityIdentifier("remarc.footer.copyAll")
+                .accessibilityIdentifier("remarc.footer.mode.tasks")
 
-                primaryFooterButton(icon: "play.fill", title: startAccessibilityLabel,
-                                    count: startBadgeCount, prominent: true) {
-                    copyAllAndStartDevelopment(comments: comments)
+                boardModeButton(
+                    title: L10n.tr("On Hold · Snippets"),
+                    count: secondaryCount,
+                    isSelected: listMode == .snippets,
+                    isDisabled: modeSwitchDisabled
+                ) {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        setListMode(.snippets)
+                    }
                 }
-                .help(startCount > 0
-                      ? L10n.tr("Copy visible Open and In Progress comments; set \(startCount) Open to In Progress and keep comments")
-                      : L10n.tr("Copy visible Open and In Progress comments; set Open to In Progress and keep comments"))
-                .disabled(visibleActionsDisabled || !comments.contains { $0.status.joinsBulkHandoff })
-                .accessibilityIdentifier("remarc.footer.copyAndStart")
-
-                primaryFooterButton(icon: "checkmark.circle", title: completeAccessibilityLabel,
-                                    count: completeBadgeCount,
-                                    isWorking: persistence.taskCompletionInFlight,
-                                    tint: Color.remarcWarning(for: colorScheme)) {
-                    let ids = Set(comments.filter { $0.status == .inProgress }.map(\.id))
-                    completeTasks(scope: .inProgress, commentIDs: ids)
-                }
-                .padding(.leading, 6)
-                .help(persistence.taskCompletionInFlight
-                      ? L10n.tr("Updating tasks...")
-                      : L10n.tr("Complete visible in-progress tasks (\(inProgressTaskCount))"))
-                .disabled(visibleActionsDisabled || inProgressTaskCount == 0)
-                .accessibilityIdentifier("remarc.footer.completeInProgress")
-
-                Spacer()
+                .accessibilityIdentifier("remarc.footer.mode.snippets")
             }
+            .padding(2)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.remarcFilterTray(for: colorScheme))
+            )
+            .opacity(modeSwitchDisabled ? 0.45 : 1)
+
+            iconFooterButton(icon: "magnifyingglass", action: startSearch)
+                .help(L10n.tr("Search this session") + " (⌘F)")
+                .accessibilityLabel(L10n.tr("Search this session"))
+                .accessibilityIdentifier("remarc.comments.search.open")
+
+            creationButtons
+
+            Spacer(minLength: 0)
 
             moreMenu
 
@@ -1167,17 +1214,42 @@ struct PopoverContentView: View {
 
     // MARK: - Keyboard Navigation
 
-    private func moveFocus(direction: Int, in model: ListModel) {
-        let list = model.comments
-        guard !list.isEmpty else { return }
-        if let current = focusedCommentID,
-           let idx = list.firstIndex(where: { $0.id == current }) {
-            let newIdx = max(0, min(list.count - 1, idx + direction))
-            focusedCommentID = list[newIdx].id
-        } else {
-            focusedCommentID = direction > 0 ? list.first?.id : list.last?.id
+    private func moveFocus(direction: ArrowKeyDirection, in model: ListModel) {
+        if !searchTerms.isEmpty {
+            let delta: Int
+            switch direction {
+            case .down: delta = 1
+            case .up: delta = -1
+            case .left, .right: return
+            }
+            let list = model.searchResults
+            guard !list.isEmpty else { return }
+            if let current = focusedCommentID,
+               let idx = list.firstIndex(where: { $0.id == current }) {
+                let newIdx = max(0, min(list.count - 1, idx + delta))
+                focusedCommentID = list[newIdx].id
+            } else {
+                focusedCommentID = delta > 0 ? list.first?.id : list.last?.id
+            }
+            keyboardScrollTarget = focusedCommentID
+            return
         }
-        keyboardScrollTarget = focusedCommentID
+
+        let queryDirection: CommentListQuery.FocusDirection
+        switch direction {
+        case .up: queryDirection = .up
+        case .down: queryDirection = .down
+        case .left: queryDirection = .left
+        case .right: queryDirection = .right
+        }
+        if let next = CommentListQuery.nextFocusedCommentID(
+            current: focusedCommentID,
+            direction: queryDirection,
+            columns: model.columns
+        ) {
+            focusedCommentID = next
+            keyboardScrollTarget = next
+        }
     }
 
     // MARK: - Helpers
@@ -1200,34 +1272,51 @@ struct PopoverContentView: View {
         )
     }
 
-    /// Session actions share one neutral look; the single `prominent` action
-    /// carries the brand fill so the footer has an obvious next step.
-    private func primaryFooterButton(icon: String, title: String, count: Int? = nil,
-                                     isWorking: Bool = false, prominent: Bool = false,
-                                     tint: Color? = nil,
-                                     action: @escaping () -> Void) -> some View {
+    private func columnActionButton(icon: String, title: String, count: Int? = nil,
+                                    isWorking: Bool = false, prominent: Bool = false,
+                                    tint: Color? = nil,
+                                    action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Group {
                 if isWorking {
                     ProgressView().controlSize(.small)
                 } else if let count, count > 0 {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3) {
                         Image(systemName: icon)
+                            .font(.system(size: 10, weight: .semibold))
                         Text("\(count)")
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                     }
                     .lineLimit(1)
                     .fixedSize()
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 7)
                 } else {
                     Label(title, systemImage: icon)
                         .labelStyle(.iconOnly)
+                        .font(.system(size: 11, weight: .medium))
                 }
             }
         }
         .buttonStyle(RemarcToolbarButtonStyle(prominent: prominent, isWorking: isWorking, tint: tint))
         .accessibilityLabel(title)
+    }
+
+    private func boardModeButton(
+        title: String,
+        count: Int,
+        isSelected: Bool,
+        isDisabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        BoardModeSwitchButton(
+            title: title,
+            count: count,
+            isSelected: isSelected,
+            colorScheme: colorScheme,
+            action: action
+        )
+        .disabled(isDisabled)
     }
 
     private func iconFooterButton(icon: String, action: @escaping () -> Void) -> some View {
@@ -1238,148 +1327,65 @@ struct PopoverContentView: View {
     }
 }
 
-// MARK: - Status Filter Chip
+// MARK: - Board Mode Switch Button
 
-private struct StatusFilterChip: View {
+private struct BoardModeSwitchButton: View {
     @ObservedObject private var localization = LocalizationManager.shared
-    let filter: CommentStatusFilter
+    let title: String
     let count: Int
     let isSelected: Bool
     let colorScheme: ColorScheme
-    var isInteractive: Bool = true
-    var action: () -> Void = {}
-
-    @State private var isHovered = false
-
-    private var status: CommentStatus {
-        switch filter {
-        case .open: return .open
-        case .reusable: return .reusable
-        case .inProgress: return .inProgress
-        case .deferred: return .deferred
-        }
-    }
-
-    private var selectedFill: Color {
-        switch filter {
-        case .open: return Color.remarcButtonBase(for: colorScheme)
-        case .reusable: return Color.remarcSnippetButtonFill(for: colorScheme)
-        case .inProgress: return Color.remarcWarningButtonFill(for: colorScheme)
-        case .deferred: return Color.remarcDeferredButtonFill(for: colorScheme)
-        }
-    }
-
-    private var effectiveHover: Bool { isInteractive && isHovered }
-
-    private var chipContent: some View {
-        let statusColor = CommentStatus.color(for: status, colorScheme: colorScheme)
-
-        return HStack(spacing: 4) {
-            Image(systemName: status.iconName)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(isSelected ? Color.white : statusColor)
-            Text("\(count)")
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(isSelected ? Color.white : Color.remarcIconRest(for: colorScheme))
-        }
-        .lineLimit(1)
-        .fixedSize()
-        .padding(.horizontal, 7)
-        .frame(minWidth: 36, minHeight: 26)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isSelected ? selectedFill : (effectiveHover ? Color.remarcNeutralFill(for: colorScheme) : Color.clear))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color.white.opacity(isSelected && effectiveHover ? 0.04 : 0))
-                }
-        )
-        .contentShape(Rectangle())
-    }
-
-    var body: some View {
-        if isInteractive {
-            Button(action: action) {
-                chipContent
-            }
-            .buttonStyle(.plain)
-            .help(L10n.tr("\(filter.title): \(filter.help). Click to show only this; click again to restore the default; ⌘-click to combine"))
-            .accessibilityLabel(Text(L10n.tr("\(filter.title), \(count) comments")))
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
-            .onHover { isHovered = $0 }
-            .animation(.easeInOut(duration: 0.15), value: isHovered)
-            .animation(.easeInOut(duration: 0.15), value: isSelected)
-        } else {
-            chipContent
-                .accessibilityHidden(true)
-        }
-    }
-}
-
-// MARK: - Snippets Mode Button
-
-private struct SnippetsModeButton: View {
-    @ObservedObject private var localization = LocalizationManager.shared
-    let count: Int
-    let isSelected: Bool
-    let colorScheme: ColorScheme
+    var isDropHighlighted: Bool = false
     let action: () -> Void
 
+    @Environment(\.isEnabled) private var isEnabled
     @State private var isHovered = false
 
+    private var effectiveHover: Bool { isEnabled && isHovered }
+
     var body: some View {
-        let snippetColor = Color.remarcSnippet(for: colorScheme)
-        let selectedFill = Color.remarcSnippetButtonFill(for: colorScheme)
+        let brandFill = Color.remarcButtonBase(for: colorScheme)
+        let primaryColor = Color.remarcPrimary(for: colorScheme)
 
         Button(action: action) {
-            ViewThatFits(in: .horizontal) {
-                pillLabel(showTitle: true, snippetColor: snippetColor, selectedFill: selectedFill)
-                pillLabel(showTitle: false, snippetColor: snippetColor, selectedFill: selectedFill)
+            HStack(spacing: 5) {
+                Text(title)
+                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                Text("\(count)")
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.9) : Color.remarcIconRest(for: colorScheme))
             }
+            .foregroundStyle(isSelected
+                ? Color.white
+                : (isDropHighlighted ? primaryColor : Color.primary.opacity(0.75)))
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 9)
+            .frame(minHeight: 24)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isSelected
+                        ? brandFill
+                        : (isDropHighlighted
+                            ? primaryColor.opacity(colorScheme == .dark ? 0.22 : 0.14)
+                            : (effectiveHover ? Color.remarcNeutralFill(for: colorScheme) : Color.clear)))
+            )
+            .overlay {
+                if isDropHighlighted {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(primaryColor, lineWidth: 1.5)
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .buttonStyle(.plain)
-        .help(isSelected
-              ? L10n.tr("Click again to go back to tasks")
-              : L10n.tr("\(CommentStatusFilter.reusable.title): \(CommentStatusFilter.reusable.help)"))
-        .accessibilityLabel(Text(L10n.tr("\(CommentStatusFilter.reusable.title), \(count) comments")))
+        .accessibilityLabel(Text(L10n.tr("\(title), \(count) comments")))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityIdentifier("remarc.comments.snippets.toggle")
         .onHover { isHovered = $0 }
         .animation(.easeInOut(duration: 0.15), value: isHovered)
         .animation(.easeInOut(duration: 0.15), value: isSelected)
-    }
-
-    private func pillLabel(showTitle: Bool, snippetColor: Color, selectedFill: Color) -> some View {
-        let softFill = isHovered
-            ? Color.remarcSnippetSoftFillHover(for: colorScheme)
-            : Color.remarcSnippetSoftFill(for: colorScheme)
-
-        return HStack(spacing: 4) {
-            Image(systemName: CommentStatus.reusable.iconName)
-                .font(.system(size: 10.5, weight: .semibold))
-            if showTitle {
-                Text(L10n.tr("Snippets"))
-                    .font(.system(size: 11, weight: .medium))
-            }
-            Text("\(count)")
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-        }
-        .foregroundStyle(isSelected ? Color.white : snippetColor)
-        .lineLimit(1)
-        .fixedSize()
-        .padding(.horizontal, 8)
-        .frame(minHeight: 30)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isSelected ? selectedFill : softFill)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.white.opacity(isSelected && isHovered ? 0.04 : 0))
-                }
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .animation(.easeInOut(duration: 0.15), value: isDropHighlighted)
     }
 }
 

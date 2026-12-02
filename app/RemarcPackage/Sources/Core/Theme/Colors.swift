@@ -194,11 +194,18 @@ package extension Color {
             : Color(red: 0.353, green: 0.369, blue: 0.431)   // #5A5E6E
     }
 
-    /// Tray background behind the header status filter chips.
+    /// Tray background behind the header status filter chips and footer mode switch.
     public static func remarcFilterTray(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark
             ? Color(red: 0.165, green: 0.173, blue: 0.200)   // #2A2C33
             : Color(red: 0.894, green: 0.902, blue: 0.925)   // #E4E6EC
+    }
+
+    /// Subtle column tray background for the two-column kanban board.
+    public static func remarcBoardColumnSurface(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color.white.opacity(0.035)
+            : Color.black.opacity(0.03)
     }
 
     public static func remarcSyncBorder(for colorScheme: ColorScheme) -> Color {

@@ -3,7 +3,7 @@
 import Foundation
 import Testing
 
-@Suite("Comment list filtering and search")
+@Suite("Comment list board columns, counts, and search")
 struct CommentListQueryTests {
     private func comment(
         _ text: String = "正文",
@@ -11,118 +11,19 @@ struct CommentListQueryTests {
         quote: String? = nil,
         status: CommentStatus = .open,
         session: UUID = UUID(),
-        createdAt: Date = Date()
+        createdAt: Date = Date(),
+        isDeleted: Bool = false
     ) -> FeatureComments.Comment {
         FeatureComments.Comment(
             type: quote.map { .comment(text: $0) } ?? .quickNote,
             commentText: text, source: "Safari", appBundleID: nil,
-            createdAt: createdAt, sessionID: session, status: status, customTitle: title
+            createdAt: createdAt, sessionID: session, isDeleted: isDeleted,
+            status: status, customTitle: title
         )
     }
 
-    @Test("The four unfinished status buckets are separate; completed work has no chip")
-    func statusBuckets() {
-        #expect(CommentStatusFilter.allCases.map(\.rawValue) == ["open", "handedOff", "inProgress", "deferred"])
-        #expect(!CommentStatusFilter.inProgress.includes(.reusable))
-        #expect(CommentStatusFilter.reusable.includes(.reusable))
-        #expect(CommentStatusFilter.inProgress.includes(.inProgress))
-        #expect(!CommentStatusFilter.open.includes(.reusable))
-        for status in CommentStatus.allCases {
-            #expect(CommentStatusFilter.allCases.filter { $0.includes(status) }.count == (status == .resolved ? 0 : 1))
-        }
-        let counts = CommentListQuery.counts(of: [
-            comment(status: .open), comment(status: .reusable),
-            comment(status: .inProgress), comment(status: .deferred), comment(status: .resolved),
-        ])
-        #expect(counts[.open] == 1)
-        #expect(counts[.reusable] == 1)
-        #expect(counts[.inProgress] == 1)
-        #expect(counts[.deferred] == 1)
-        #expect(counts.values.reduce(0, +) == 4)
-    }
-
-    @Test("Filter display order keeps task statuses without altering persisted enum order")
-    func statusDisplayOrder() {
-        let order = CommentStatusFilter.displayOrder
-        #expect(order == [.open, .inProgress, .deferred])
-        #expect(!order.contains(.reusable))
-        #expect(CommentStatusFilter.allCases.map(\.rawValue) == ["open", "handedOff", "inProgress", "deferred"])
-        #expect(CommentStatusFilter.taskDefault == [.open, .inProgress])
-    }
-
-    @Test("Task selection migrates legacy storage, drops Snippets, and never returns empty")
-    func taskSelectionMigration() {
-        #expect(CommentStatusFilter.taskSelection(from: "") == [.open, .inProgress])
-        #expect(CommentStatusFilter.taskSelection(from: "handedOff") == [.open, .inProgress])
-        #expect(CommentStatusFilter.taskSelection(from: "open,handedOff") == [.open])
-        #expect(CommentStatusFilter.taskSelection(from: "deferred") == [.deferred])
-        #expect(CommentStatusFilter.taskSelection(from: "resolved") == [.open, .inProgress])
-    }
-
-    @Test("Plain clicks solo and restore default; command clicks combine and fall back to default when emptied")
-    func pressingStatusFilters() {
-        let initial = CommentStatusFilter.taskDefault
-        let soloOpen = CommentStatusFilter.pressing(.open, in: initial, additive: false)
-        #expect(soloOpen == [.open])
-        #expect(CommentStatusFilter.pressing(.open, in: soloOpen, additive: false) == initial)
-        let soloDeferred = CommentStatusFilter.pressing(.deferred, in: soloOpen, additive: false)
-        #expect(soloDeferred == [.deferred])
-        #expect(CommentStatusFilter.pressing(.deferred, in: soloDeferred, additive: false) == initial)
-
-        let combined = CommentStatusFilter.pressing(.deferred, in: initial, additive: true)
-        #expect(combined == [.open, .inProgress, .deferred])
-        let narrowed = CommentStatusFilter.pressing(.open, in: initial, additive: true)
-        #expect(narrowed == [.inProgress])
-        #expect(CommentStatusFilter.pressing(.inProgress, in: narrowed, additive: true) == initial)
-    }
-
-    @Test("Chips combine; selecting none shows every status")
-    func multiSelectFilter() {
-        let items = [comment("o", status: .open), comment("h", status: .reusable),
-                     comment("p", status: .inProgress), comment("r", status: .resolved)]
-        #expect(CommentListQuery.filtered(items, statuses: []).count == 4)
-        #expect(CommentListQuery.filtered(items, statuses: [.open]).map(\.commentText) == ["o"])
-        #expect(CommentListQuery.filtered(items, statuses: [.reusable]).map(\.commentText) == ["h"])
-        #expect(CommentListQuery.filtered(items, statuses: [.open, .inProgress]).map(\.commentText) == ["o", "p"])
-    }
-
-    @Test("Visible scope covers the whole filtered list and preserves search and ordering behavior")
-    func visibleScope() {
-        let session = UUID()
-        let items = (0..<40).map { index in
-            comment("prompt \(index)", status: index.isMultiple(of: 2) ? .open : .reusable,
-                    session: session, createdAt: Date(timeIntervalSince1970: Double(index)))
-        }
-        let visible = CommentListQuery.visibleComments(in: items, statuses: [.open], mode: .tasks, terms: [],
-            sessionName: nil, newestFirst: true)
-        #expect(visible.count == 20)
-        #expect(visible.first?.commentText == "prompt 38")
-        #expect(visible.last?.commentText == "prompt 0")
-        #expect(visible.allSatisfy { $0.status == .open })
-        #expect(CommentListQuery.visibleComments(in: items, statuses: [.inProgress], mode: .tasks, terms: [],
-            sessionName: nil, newestFirst: true).isEmpty)
-        let snippets = CommentListQuery.visibleComments(in: items, statuses: [.open], mode: .snippets, terms: [],
-            sessionName: nil, newestFirst: true)
-        #expect(snippets.count == 20)
-        #expect(snippets.first?.commentText == "prompt 39")
-        #expect(snippets.last?.commentText == "prompt 1")
-        #expect(snippets.allSatisfy { $0.status == .reusable })
-        // Searching still looks across all statuses in both modes, and its toolbar stays disabled in the view.
-        let searchedFromTasks = CommentListQuery.visibleComments(in: items, statuses: [.open], mode: .tasks, terms: ["prompt 39"],
-            sessionName: nil, newestFirst: true)
-        #expect(searchedFromTasks.map(\.commentText) == ["prompt 39"])
-        #expect(searchedFromTasks.first?.status == .reusable)
-        let searchedFromSnippets = CommentListQuery.visibleComments(in: items, statuses: [.open], mode: .snippets, terms: ["prompt 38"],
-            sessionName: nil, newestFirst: true)
-        #expect(searchedFromSnippets.map(\.commentText) == ["prompt 38"])
-        #expect(searchedFromSnippets.first?.status == .open)
-        let allTasks = CommentListQuery.visibleComments(in: items, statuses: [], mode: .tasks, terms: [],
-            sessionName: nil, newestFirst: false)
-        #expect(allTasks.map(\.id) == items.filter { $0.status != .reusable }.map(\.id))
-    }
-
-    @Test("Tasks mode excludes Snippets, keeps Open and In Progress in time order, then On Hold and Resolved; Snippets mode shows only Snippets")
-    func listModesAndTaskOrder() {
+    @Test("Board columns project Tasks as Open|In Progress and Snippets as On Hold|Snippets, excluding resolved and deleted")
+    func boardColumnProjection() {
         let items = [
             comment("d1", status: .deferred, createdAt: Date(timeIntervalSince1970: 1)),
             comment("s1", status: .reusable, createdAt: Date(timeIntervalSince1970: 2)),
@@ -133,82 +34,125 @@ struct CommentListQueryTests {
             comment("p2", status: .inProgress, createdAt: Date(timeIntervalSince1970: 7)),
             comment("d2", status: .deferred, createdAt: Date(timeIntervalSince1970: 8)),
             comment("s2", status: .reusable, createdAt: Date(timeIntervalSince1970: 9)),
+            comment("del-open", status: .open, createdAt: Date(timeIntervalSince1970: 10), isDeleted: true),
+            comment("del-snip", status: .reusable, createdAt: Date(timeIntervalSince1970: 11), isDeleted: true),
         ]
-        let tasksNewest = CommentListQuery.visibleComments(
-            in: items, statuses: [.open, .inProgress, .deferred], mode: .tasks,
-            terms: [], sessionName: nil, newestFirst: true
-        )
-        #expect(tasksNewest.map(\.commentText) == ["p2", "o2", "p1", "o1", "d2", "d1"])
-        let tasksOldest = CommentListQuery.visibleComments(
-            in: items, statuses: [.open, .inProgress, .deferred], mode: .tasks,
-            terms: [], sessionName: nil, newestFirst: false
-        )
-        #expect(tasksOldest.map(\.commentText) == ["o1", "p1", "o2", "p2", "d1", "d2"])
-        let tasksIncludingResolved = CommentListQuery.visibleComments(
-            in: items, statuses: [], mode: .tasks,
-            terms: [], sessionName: nil, newestFirst: true
-        )
-        #expect(tasksIncludingResolved.map(\.commentText) == ["p2", "o2", "p1", "o1", "d2", "d1", "r1"])
 
-        let snippetsNewest = CommentListQuery.visibleComments(
-            in: items, statuses: [.open, .inProgress], mode: .snippets,
-            terms: [], sessionName: nil, newestFirst: true
-        )
-        #expect(snippetsNewest.map(\.commentText) == ["s2", "s1"])
-        let snippetsOldest = CommentListQuery.visibleComments(
-            in: items, statuses: [.open, .inProgress], mode: .snippets,
-            terms: [], sessionName: nil, newestFirst: false
-        )
-        #expect(snippetsOldest.map(\.commentText) == ["s1", "s2"])
+        let tasksNewest = CommentListQuery.boardColumns(in: items, mode: .tasks, newestFirst: true)
+        #expect(tasksNewest.map(\.kind) == [.open, .inProgress])
+        #expect(tasksNewest[0].comments.map(\.commentText) == ["o2", "o1"])
+        #expect(tasksNewest[1].comments.map(\.commentText) == ["p2", "p1"])
+
+        let tasksOldest = CommentListQuery.boardColumns(in: items, mode: .tasks, newestFirst: false)
+        #expect(tasksOldest[0].comments.map(\.commentText) == ["o1", "o2"])
+        #expect(tasksOldest[1].comments.map(\.commentText) == ["p1", "p2"])
+
+        let secondaryNewest = CommentListQuery.boardColumns(in: items, mode: .snippets, newestFirst: true)
+        #expect(secondaryNewest.map(\.kind) == [.deferred, .snippets])
+        #expect(secondaryNewest[0].comments.map(\.commentText) == ["d2", "d1"])
+        #expect(secondaryNewest[1].comments.map(\.commentText) == ["s2", "s1"])
+
+        let secondaryOldest = CommentListQuery.boardColumns(in: items, mode: .snippets, newestFirst: false)
+        #expect(secondaryOldest[0].comments.map(\.commentText) == ["d1", "d2"])
+        #expect(secondaryOldest[1].comments.map(\.commentText) == ["s1", "s2"])
     }
 
-    @Test("Starting an open card keeps its position in the task list")
-    func startingCardKeepsPosition() {
-        var items = [
-            comment("d1", status: .deferred, createdAt: Date(timeIntervalSince1970: 1)),
-            comment("s1", status: .reusable, createdAt: Date(timeIntervalSince1970: 2)),
-            comment("o1", status: .open, createdAt: Date(timeIntervalSince1970: 3)),
-            comment("p1", status: .inProgress, createdAt: Date(timeIntervalSince1970: 4)),
-            comment("r1", status: .resolved, createdAt: Date(timeIntervalSince1970: 5)),
-            comment("o2", status: .open, createdAt: Date(timeIntervalSince1970: 6)),
-            comment("p2", status: .inProgress, createdAt: Date(timeIntervalSince1970: 7)),
-            comment("d2", status: .deferred, createdAt: Date(timeIntervalSince1970: 8)),
-            comment("s2", status: .reusable, createdAt: Date(timeIntervalSince1970: 9)),
+    @Test("BoardColumnKind maps target statuses, icons, titles, and non-empty help/empty strings")
+    func boardColumnMetadata() {
+        #expect(BoardColumnKind.open.targetStatus == .open)
+        #expect(BoardColumnKind.inProgress.targetStatus == .inProgress)
+        #expect(BoardColumnKind.deferred.targetStatus == .deferred)
+        #expect(BoardColumnKind.snippets.targetStatus == .reusable)
+        #expect(BoardColumnKind.open.iconName == CommentStatus.open.iconName)
+        #expect(BoardColumnKind.inProgress.iconName == CommentStatus.inProgress.iconName)
+        #expect(BoardColumnKind.deferred.iconName == CommentStatus.deferred.iconName)
+        #expect(BoardColumnKind.snippets.iconName == CommentStatus.reusable.iconName)
+        for kind in [BoardColumnKind.open, .inProgress, .deferred, .snippets] {
+            #expect(!kind.title.isEmpty)
+            #expect(!kind.help.isEmpty)
+            #expect(!kind.emptyText.isEmpty)
+        }
+        #expect(CommentListMode.tasks.rawValue == "tasks")
+        #expect(CommentListMode.snippets.rawValue == "snippets")
+    }
+
+    @Test("Keyboard focus moves within a column on up/down and switches columns on left/right with clamping")
+    func boardKeyboardFocusNavigation() {
+        let o1 = comment("o1", status: .open)
+        let o2 = comment("o2", status: .open)
+        let o3 = comment("o3", status: .open)
+        let p1 = comment("p1", status: .inProgress)
+        let columns = [
+            BoardColumn(kind: .open, comments: [o1, o2, o3]),
+            BoardColumn(kind: .inProgress, comments: [p1]),
         ]
 
-        let beforeNewest = CommentListQuery.visibleComments(
-            in: items, statuses: CommentStatusFilter.taskDefault, mode: .tasks,
-            terms: [], sessionName: nil, newestFirst: true
-        ).map(\.id)
-        let beforeOldest = CommentListQuery.visibleComments(
-            in: items, statuses: CommentStatusFilter.taskDefault, mode: .tasks,
-            terms: [], sessionName: nil, newestFirst: false
-        ).map(\.id)
+        // Initial down starts at top of first column.
+        #expect(CommentListQuery.nextFocusedCommentID(current: nil, direction: .down, columns: columns) == o1.id)
+        // Down/up clamp inside column.
+        #expect(CommentListQuery.nextFocusedCommentID(current: o1.id, direction: .up, columns: columns) == o1.id)
+        #expect(CommentListQuery.nextFocusedCommentID(current: o1.id, direction: .down, columns: columns) == o2.id)
+        #expect(CommentListQuery.nextFocusedCommentID(current: o3.id, direction: .down, columns: columns) == o3.id)
+        // Right from row 2 clamps to row 0 (last row) of shorter adjacent column.
+        #expect(CommentListQuery.nextFocusedCommentID(current: o3.id, direction: .right, columns: columns) == p1.id)
+        // Right at rightmost column stays put.
+        #expect(CommentListQuery.nextFocusedCommentID(current: p1.id, direction: .right, columns: columns) == p1.id)
+        // Left from row 0 moves to row 0 of left column.
+        #expect(CommentListQuery.nextFocusedCommentID(current: p1.id, direction: .left, columns: columns) == o1.id)
 
-        items[2].status = .inProgress
+        // Switching into an empty adjacent column keeps current focus.
+        let oneEmpty = [
+            BoardColumn(kind: .open, comments: [o1, o2]),
+            BoardColumn(kind: .inProgress, comments: []),
+        ]
+        #expect(CommentListQuery.nextFocusedCommentID(current: o2.id, direction: .right, columns: oneEmpty) == o2.id)
 
-        let afterNewest = CommentListQuery.visibleComments(
-            in: items, statuses: CommentStatusFilter.taskDefault, mode: .tasks,
-            terms: [], sessionName: nil, newestFirst: true
-        ).map(\.id)
-        let afterOldest = CommentListQuery.visibleComments(
-            in: items, statuses: CommentStatusFilter.taskDefault, mode: .tasks,
-            terms: [], sessionName: nil, newestFirst: false
-        ).map(\.id)
+        // All columns empty returns nil.
+        let bothEmpty = [
+            BoardColumn(kind: .open, comments: []),
+            BoardColumn(kind: .inProgress, comments: []),
+        ]
+        #expect(CommentListQuery.nextFocusedCommentID(current: nil, direction: .down, columns: bothEmpty) == nil)
+    }
 
-        #expect(afterNewest == beforeNewest)
-        #expect(afterOldest == beforeOldest)
+    @Test("Visible scope covers the whole filtered list and searches across all statuses")
+    func visibleScope() {
+        let session = UUID()
+        let items = (0..<40).map { index in
+            comment("prompt \(index)", status: index.isMultiple(of: 2) ? .open : .reusable,
+                    session: session, createdAt: Date(timeIntervalSince1970: Double(index)))
+        }
+        let visible = CommentListQuery.visibleComments(in: items, mode: .tasks, terms: [],
+            sessionName: nil, newestFirst: true)
+        #expect(visible.count == 20)
+        #expect(visible.first?.commentText == "prompt 38")
+        #expect(visible.last?.commentText == "prompt 0")
+        #expect(visible.allSatisfy { $0.status == .open || $0.status == .inProgress })
+
+        let secondary = CommentListQuery.visibleComments(in: items, mode: .snippets, terms: [],
+            sessionName: nil, newestFirst: true)
+        #expect(secondary.count == 20)
+        #expect(secondary.first?.commentText == "prompt 39")
+        #expect(secondary.last?.commentText == "prompt 1")
+        #expect(secondary.allSatisfy { $0.status == .deferred || $0.status == .reusable })
+
+        // Searching looks across all statuses in both modes.
+        let searchedFromTasks = CommentListQuery.visibleComments(in: items, mode: .tasks, terms: ["prompt 39"],
+            sessionName: nil, newestFirst: true)
+        #expect(searchedFromTasks.map(\.commentText) == ["prompt 39"])
+        #expect(searchedFromTasks.first?.status == .reusable)
+        let searchedFromSnippets = CommentListQuery.visibleComments(in: items, mode: .snippets, terms: ["prompt 38"],
+            sessionName: nil, newestFirst: true)
+        #expect(searchedFromSnippets.map(\.commentText) == ["prompt 38"])
+        #expect(searchedFromSnippets.first?.status == .open)
     }
 
     @Test("Session counts separate active, deferred, and snippet buckets while excluding deleted and resolved comments")
     func sidebarStatusCounts() {
         let a = UUID(), b = UUID(), empty = UUID()
-        var deletedOpen = comment(status: .open, session: a)
-        deletedOpen.isDeleted = true
-        var deletedDeferred = comment(status: .deferred, session: a)
-        deletedDeferred.isDeleted = true
-        var deletedSnippet = comment(status: .reusable, session: b)
-        deletedSnippet.isDeleted = true
+        let deletedOpen = comment(status: .open, session: a, isDeleted: true)
+        let deletedDeferred = comment(status: .deferred, session: a, isDeleted: true)
+        let deletedSnippet = comment(status: .reusable, session: b, isDeleted: true)
         let items = [
             comment(status: .open, session: a),
             comment(status: .inProgress, session: a),
@@ -244,17 +188,6 @@ struct CommentListQueryTests {
         #expect(CommentListQuery.sessionCounts(of: items)[b] == CommentListQuery.SessionCounts(active: 0, deferred: 0, snippets: 1))
     }
 
-    @Test("Selection round-trips through storage and ignores retired values")
-    func selectionStorage() {
-        let value = CommentStatusFilter.storageValue(of: [.reusable, .open])
-        #expect(value == "open,handedOff")
-        #expect(CommentStatusFilter.selection(from: value) == [.open, .reusable])
-        #expect(CommentStatusFilter.selection(from: "resolved").isEmpty)
-        #expect(CommentStatusFilter.selection(from: "resolved,open") == [.open])
-        #expect(CommentStatusFilter.selection(from: "outstanding,inProgress") == [.inProgress])
-        #expect(CommentStatusFilter.selection(from: "").isEmpty)
-    }
-
     @Test("Resolved comments sink below outstanding ones, order kept within each")
     func unresolvedFirst() {
         let items = [comment("r1", status: .resolved), comment("o1"), comment("r2", status: .resolved),
@@ -274,9 +207,6 @@ struct CommentListQueryTests {
             #expect(CommentListQuery.unresolvedFirst(sorted).map(\.commentText) ==
                     (newestFirst ? ["p1", "o1", "d2", "d1", "r1"] : ["o1", "p1", "d1", "d2", "r1"]))
         }
-        #expect(CommentListQuery.filtered(items, statuses: [.open]).map(\.commentText) == ["o1"])
-        #expect(CommentListQuery.filtered(items, statuses: [.deferred]).map(\.commentText) == ["d1", "d2"])
-        #expect(CommentStatusFilter.selection(from: CommentStatusFilter.storageValue(of: [.deferred])) == [.deferred])
         #expect(CommentListQuery.sessionCounts(of: items)[items[0].sessionID]?.deferred == 1)
         items[0].status = .open
         #expect(CommentListQuery.unresolvedFirst(items).map(\.commentText) == ["d1", "o1", "p1", "d2", "r1"])
@@ -327,24 +257,40 @@ struct CommentListQueryTests {
         #expect(groups.last?.comments.count == 2)
     }
 
-    @Test("Snippets mode returns to Tasks on new non-snippet comments or restored items, but stays on session switches")
+    @Test("Secondary view returns to Tasks only for Open or In Progress additions/restores, staying for On Hold and Snippets")
     func shouldReturnToTasksFromSnippetsMode() {
         let sessionA = UUID(), sessionB = UUID()
         let existingSnippet = comment("s1", status: .reusable, session: sessionA)
-        let newTask = comment("o1", status: .open, session: sessionA)
+        let newOpen = comment("o1", status: .open, session: sessionA)
+        let newInProgress = comment("p1", status: .inProgress, session: sessionA)
+        let newDeferred = comment("d1", status: .deferred, session: sessionA)
         let newSnippet = comment("s2", status: .reusable, session: sessionA)
         let otherSessionTask = comment("b1", status: .open, session: sessionB)
 
-        // New non-snippet comment in the same session switches back to Tasks.
+        // New Open or In Progress comment in the same session switches back to Tasks.
         #expect(CommentListQuery.shouldReturnToTasks(
             mode: .snippets,
             previousSessionID: sessionA,
             currentSessionID: sessionA,
             previousCommentIDs: [existingSnippet.id],
-            currentComments: [existingSnippet, newTask]
+            currentComments: [existingSnippet, newOpen]
+        ))
+        #expect(CommentListQuery.shouldReturnToTasks(
+            mode: .snippets,
+            previousSessionID: sessionA,
+            currentSessionID: sessionA,
+            previousCommentIDs: [existingSnippet.id],
+            currentComments: [existingSnippet, newInProgress]
         ))
 
-        // New snippet in the same session stays in Snippets mode.
+        // New On Hold or Snippet comment in the same session stays in secondary view.
+        #expect(!CommentListQuery.shouldReturnToTasks(
+            mode: .snippets,
+            previousSessionID: sessionA,
+            currentSessionID: sessionA,
+            previousCommentIDs: [existingSnippet.id],
+            currentComments: [existingSnippet, newDeferred]
+        ))
         #expect(!CommentListQuery.shouldReturnToTasks(
             mode: .snippets,
             previousSessionID: sessionA,
@@ -353,16 +299,16 @@ struct CommentListQueryTests {
             currentComments: [existingSnippet, newSnippet]
         ))
 
-        // Deleting or keeping the same IDs stays in Snippets mode.
+        // Deleting or keeping the same IDs stays in secondary view.
         #expect(!CommentListQuery.shouldReturnToTasks(
             mode: .snippets,
             previousSessionID: sessionA,
             currentSessionID: sessionA,
-            previousCommentIDs: [existingSnippet.id, newTask.id],
+            previousCommentIDs: [existingSnippet.id, newOpen.id],
             currentComments: [existingSnippet]
         ))
 
-        // Switching sessions keeps Snippets mode even when the target session has tasks.
+        // Switching sessions keeps secondary view even when the target session has tasks.
         #expect(!CommentListQuery.shouldReturnToTasks(
             mode: .snippets,
             previousSessionID: sessionA,
@@ -371,26 +317,42 @@ struct CommentListQueryTests {
             currentComments: [otherSessionTask]
         ))
 
-        // Initial load without a previous session stays in Snippets mode.
+        // Initial load without a previous session stays in secondary view.
         #expect(!CommentListQuery.shouldReturnToTasks(
             mode: .snippets,
             previousSessionID: nil,
             currentSessionID: sessionA,
             previousCommentIDs: [],
-            currentComments: [newTask]
+            currentComments: [newOpen]
         ))
 
-        // Restoring a non-snippet comment from History switches back to Tasks.
+        // Restoring Open or In Progress from History switches back to Tasks.
         #expect(CommentListQuery.shouldReturnToTasks(
             mode: .snippets,
             previousSessionID: sessionA,
             currentSessionID: sessionA,
             previousCommentIDs: [existingSnippet.id],
-            currentComments: [existingSnippet, newTask],
-            restoredCommentID: newTask.id
+            currentComments: [existingSnippet, newOpen],
+            restoredCommentID: newOpen.id
+        ))
+        #expect(CommentListQuery.shouldReturnToTasks(
+            mode: .snippets,
+            previousSessionID: sessionA,
+            currentSessionID: sessionA,
+            previousCommentIDs: [existingSnippet.id],
+            currentComments: [existingSnippet, newInProgress],
+            restoredCommentID: newInProgress.id
         ))
 
-        // Restoring a snippet from History stays in Snippets mode so it remains visible.
+        // Restoring On Hold or Snippet from History stays in secondary view so it remains visible.
+        #expect(!CommentListQuery.shouldReturnToTasks(
+            mode: .snippets,
+            previousSessionID: sessionA,
+            currentSessionID: sessionA,
+            previousCommentIDs: [existingSnippet.id],
+            currentComments: [existingSnippet, newDeferred],
+            restoredCommentID: newDeferred.id
+        ))
         #expect(!CommentListQuery.shouldReturnToTasks(
             mode: .snippets,
             previousSessionID: sessionA,
@@ -407,7 +369,7 @@ struct CommentListQueryTests {
             currentSessionID: sessionA,
             previousCommentIDs: [existingSnippet.id],
             currentComments: [existingSnippet],
-            restoredCommentID: newTask.id
+            restoredCommentID: newOpen.id
         ))
 
         // Already in Tasks mode is always a no-op.
@@ -416,8 +378,8 @@ struct CommentListQueryTests {
             previousSessionID: sessionA,
             currentSessionID: sessionA,
             previousCommentIDs: [existingSnippet.id],
-            currentComments: [existingSnippet, newTask],
-            restoredCommentID: newTask.id
+            currentComments: [existingSnippet, newOpen],
+            restoredCommentID: newOpen.id
         ))
     }
 

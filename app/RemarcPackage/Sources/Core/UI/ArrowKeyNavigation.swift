@@ -1,6 +1,13 @@
 import AppKit
 import SwiftUI
 
+package enum ArrowKeyDirection: Equatable, Sendable {
+    case up
+    case down
+    case left
+    case right
+}
+
 package extension View {
     @ViewBuilder
     package func remarcArrowKeys(onMove: @escaping (Int) -> Void) -> some View {
@@ -15,20 +22,53 @@ package extension View {
                     return .handled
                 }
         } else {
-            background(LegacyArrowKeyNavigation(onMove: onMove))
+            background(LegacyArrowKeyNavigation(onDirection: { direction in
+                switch direction {
+                case .down: onMove(1)
+                case .up: onMove(-1)
+                case .left, .right: break
+                }
+            }, handleHorizontal: false))
+        }
+    }
+
+    @ViewBuilder
+    package func remarcArrowKeys(onDirection: @escaping (ArrowKeyDirection) -> Void) -> some View {
+        if #available(macOS 14, *) {
+            self
+                .onKeyPress(.downArrow) {
+                    onDirection(.down)
+                    return .handled
+                }
+                .onKeyPress(.upArrow) {
+                    onDirection(.up)
+                    return .handled
+                }
+                .onKeyPress(.leftArrow) {
+                    onDirection(.left)
+                    return .handled
+                }
+                .onKeyPress(.rightArrow) {
+                    onDirection(.right)
+                    return .handled
+                }
+        } else {
+            background(LegacyArrowKeyNavigation(onDirection: onDirection, handleHorizontal: true))
         }
     }
 }
 
 private struct LegacyArrowKeyNavigation: NSViewRepresentable {
-    package var onMove: (Int) -> Void
+    package var onDirection: (ArrowKeyDirection) -> Void
+    package var handleHorizontal: Bool
 
     package func makeNSView(context: Context) -> ArrowKeyNavigationView {
-        ArrowKeyNavigationView(onMove: onMove)
+        ArrowKeyNavigationView(onDirection: onDirection, handleHorizontal: handleHorizontal)
     }
 
     package func updateNSView(_ view: ArrowKeyNavigationView, context: Context) {
-        view.onMove = onMove
+        view.onDirection = onDirection
+        view.handleHorizontal = handleHorizontal
     }
 
     package static func dismantleNSView(_ view: ArrowKeyNavigationView, coordinator: ()) {
@@ -38,11 +78,25 @@ private struct LegacyArrowKeyNavigation: NSViewRepresentable {
 
 @MainActor
 package final class ArrowKeyNavigationView: NSView {
-    package var onMove: (Int) -> Void
+    package var onDirection: (ArrowKeyDirection) -> Void
+    package var handleHorizontal: Bool
     private var monitor: Any?
 
     package init(onMove: @escaping (Int) -> Void) {
-        self.onMove = onMove
+        self.onDirection = { direction in
+            switch direction {
+            case .down: onMove(1)
+            case .up: onMove(-1)
+            case .left, .right: break
+            }
+        }
+        self.handleHorizontal = false
+        super.init(frame: .zero)
+    }
+
+    package init(onDirection: @escaping (ArrowKeyDirection) -> Void, handleHorizontal: Bool = true) {
+        self.onDirection = onDirection
+        self.handleHorizontal = handleHorizontal
         super.init(frame: .zero)
     }
 
@@ -59,9 +113,12 @@ package final class ArrowKeyNavigationView: NSView {
             guard let self, let window = self.window,
                   event.window === window, window.isKeyWindow, window.isVisible,
                   !self.isHiddenOrHasHiddenAncestor,
-                  let direction = Self.direction(for: event, firstResponder: window.firstResponder)
+                  let direction = Self.arrowDirection(for: event, firstResponder: window.firstResponder)
             else { return event }
-            self.onMove(direction)
+            if !self.handleHorizontal && (direction == .left || direction == .right) {
+                return event
+            }
+            self.onDirection(direction)
             return nil
         }
     }
@@ -73,15 +130,25 @@ package final class ArrowKeyNavigationView: NSView {
         }
     }
 
-    package static func direction(for event: NSEvent, firstResponder: NSResponder?) -> Int? {
+    package static func arrowDirection(for event: NSEvent, firstResponder: NSResponder?) -> ArrowKeyDirection? {
         // Search fields and comment editors keep their native caret navigation.
         guard !(firstResponder is NSTextView), !(firstResponder is NSTextField),
               event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
         else { return nil }
         switch event.keyCode {
-        case 125: return 1
-        case 126: return -1
+        case 123: return .left
+        case 124: return .right
+        case 125: return .down
+        case 126: return .up
         default: return nil
+        }
+    }
+
+    package static func direction(for event: NSEvent, firstResponder: NSResponder?) -> Int? {
+        switch arrowDirection(for: event, firstResponder: firstResponder) {
+        case .down: return 1
+        case .up: return -1
+        case .left, .right, nil: return nil
         }
     }
 }
