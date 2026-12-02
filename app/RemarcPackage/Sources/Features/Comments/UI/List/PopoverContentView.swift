@@ -1529,6 +1529,7 @@ private struct CommentDropTargetModifier: ViewModifier {
     func body(content: Content) -> some View {
         if enabled {
             content.onDrop(of: [.plainText], isTargeted: $isTargeted) { providers in
+                guard cardDragState.draggingCommentID != nil else { return false }
                 guard let provider = providers.first else {
                     cardDragState.reset()
                     return false
