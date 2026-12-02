@@ -43,7 +43,7 @@ struct CommentCardView: View {
     @State private var isWebhookDropdownOpen: Bool = false
     @State private var webhookAnchorRef = AnchorViewRef()
     @State private var isResolvedExpanded = false
-    @State private var stackedThumbnailWidth: CGFloat = 229
+    @State private var stackedThumbnailWidth: CGFloat = 240
     @Environment(\.colorScheme) private var colorScheme
 
     private var showActions: Bool {
@@ -296,7 +296,8 @@ struct CommentCardView: View {
     private func stackedLeadThumbnailView(imagePath: String) -> some View {
         thumbnailView(
             imagePath: imagePath,
-            cardFrame: .init(width: max(120, stackedThumbnailWidth), minHeight: 56, maxHeight: 120)
+            cardFrame: .init(width: max(120, stackedThumbnailWidth), minHeight: 56, maxHeight: 120),
+            fillWidth: true
         )
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
@@ -313,18 +314,21 @@ struct CommentCardView: View {
     }
 
     private func updateStackedThumbnailWidth(_ width: CGFloat) {
-        let rounded = floor(width)
-        guard rounded >= 120, abs(rounded - stackedThumbnailWidth) >= 1 else { return }
-        stackedThumbnailWidth = rounded
+        guard width >= 120 else { return }
+        let bucket = max(120, ceil(width / 20) * 20)
+        guard bucket != stackedThumbnailWidth else { return }
+        stackedThumbnailWidth = bucket
     }
 
     private func thumbnailView(
         imagePath: String,
-        cardFrame: ScreenshotThumbnailCache.CardFrame
+        cardFrame: ScreenshotThumbnailCache.CardFrame,
+        fillWidth: Bool = false
     ) -> some View {
         ScreenshotThumbnailView(
             imagePath: imagePath,
-            cardFrame: cardFrame
+            cardFrame: cardFrame,
+            fillWidth: fillWidth
         )
         .modifier(ImagePreviewAffordance())
         .contentShape(Rectangle())

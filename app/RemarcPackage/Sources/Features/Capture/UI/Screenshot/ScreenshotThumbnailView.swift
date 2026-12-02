@@ -10,6 +10,7 @@ struct ScreenshotThumbnailView: View {
     var maxHeight: CGFloat = 200
     var cacheMaxWidth: CGFloat? = nil
     var cardFrame: ScreenshotThumbnailCache.CardFrame? = nil
+    var fillWidth: Bool = false
     var onImageLoaded: (@MainActor () -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
@@ -27,13 +28,27 @@ struct ScreenshotThumbnailView: View {
             if loadedURL == url, let thumbnail {
                 if let cardFrame {
                     let renderedSize = cardFrame.renderedSize(for: thumbnail.sourceSize)
-                    Image(decorative: thumbnail.image, scale: displayScale)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: renderedSize.width, height: renderedSize.height, alignment: .top)
-                        .clipped()
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(thumbnailBorder)
+                    if fillWidth {
+                        Color.clear
+                            .frame(maxWidth: .infinity)
+                            .frame(height: renderedSize.height)
+                            .overlay(alignment: .top) {
+                                Image(decorative: thumbnail.image, scale: displayScale)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fill)
+                            }
+                            .clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(thumbnailBorder)
+                    } else {
+                        Image(decorative: thumbnail.image, scale: displayScale)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: renderedSize.width, height: renderedSize.height, alignment: .top)
+                            .clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(thumbnailBorder)
+                    }
                 } else {
                     let imageSize = thumbnail.sourceSize
                     let scale = imageSize.width > 0 && imageSize.height > 0
@@ -87,7 +102,13 @@ struct ScreenshotThumbnailView: View {
         Group {
             if let cardFrame {
                 let placeholderHeight = min(max(60, cardFrame.minHeight), cardFrame.maxHeight)
-                shape.frame(width: cardFrame.width, height: placeholderHeight)
+                if fillWidth {
+                    shape
+                        .frame(maxWidth: .infinity)
+                        .frame(height: placeholderHeight)
+                } else {
+                    shape.frame(width: cardFrame.width, height: placeholderHeight)
+                }
             } else {
                 shape
                     .frame(maxWidth: maxWidth)
