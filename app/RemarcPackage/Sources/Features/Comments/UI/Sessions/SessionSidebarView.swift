@@ -49,61 +49,73 @@ struct SessionSidebarView: View {
         VStack(spacing: 0) {
             searchHeader
 
-            ScrollViewReader { proxy in
-                ScrollView(.vertical) {
-                    LazyVStack(spacing: 2) {
-                        ForEach(visibleSessions) { session in
-                            if renamingSessionID == session.id {
-                                inlineRenameField(for: session)
-                                    .padding(.horizontal, 4)
-                                    .frame(minHeight: 30)
-                                    .id(session.id)
-                            } else {
-                                sessionRow(for: session, counts: counts)
-                                    .id(session.id)
+            GeometryReader { scrollGeo in
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) {
+                        LazyVStack(spacing: 2) {
+                            ForEach(visibleSessions) { session in
+                                if renamingSessionID == session.id {
+                                    inlineRenameField(for: session)
+                                        .padding(.horizontal, 4)
+                                        .frame(minHeight: 30)
+                                        .id(session.id)
+                                } else {
+                                    sessionRow(for: session, counts: counts)
+                                        .id(session.id)
+                                }
+                            }
+                            if visibleSessions.isEmpty {
+                                Text(L10n.tr("No results"))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.vertical, 12)
                             }
                         }
-                        if visibleSessions.isEmpty {
-                            Text(L10n.tr("No results"))
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                                .padding(.vertical, 12)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 8)
+                        .frame(maxWidth: .infinity, minHeight: scrollGeo.size.height, alignment: .top)
+                        .contentShape(Rectangle())
+                        .onDrop(
+                            of: [.plainText],
+                            delegate: SessionListDropDelegate(
+                                isDragEnabled: isDragEnabled,
+                                dragState: dragState,
+                                persistence: persistence
+                            )
+                        )
+                    }
+                    .onAppear {
+                        if let activeID = persistence.appState.activeSessionID {
+                            proxy.scrollTo(activeID)
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 8)
-                }
-                .onAppear {
-                    if let activeID = persistence.appState.activeSessionID {
-                        proxy.scrollTo(activeID)
+                    .onRemarcChange(of: popoverController.isVisible) { visible in
+                        if visible, let activeID = persistence.appState.activeSessionID {
+                            proxy.scrollTo(activeID)
+                        } else if !visible {
+                            dragState.reset()
+                        }
                     }
-                }
-                .onRemarcChange(of: popoverController.isVisible) { visible in
-                    if visible, let activeID = persistence.appState.activeSessionID {
-                        proxy.scrollTo(activeID)
-                    } else if !visible {
+                    .onRemarcChange(of: persistence.appState.activeSessionID) { newID in
+                        guard let newID else { return }
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            proxy.scrollTo(newID)
+                        }
+                    }
+                    .onRemarcChange(of: renamingSessionID) { sessionID in
+                        if let sessionID {
+                            dragState.reset()
+                            proxy.scrollTo(sessionID)
+                        }
+                    }
+                    .onRemarcChange(of: searchText) { newValue in
+                        if !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            dragState.reset()
+                        }
+                    }
+                    .onDisappear {
                         dragState.reset()
                     }
-                }
-                .onRemarcChange(of: persistence.appState.activeSessionID) { newID in
-                    guard let newID else { return }
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        proxy.scrollTo(newID)
-                    }
-                }
-                .onRemarcChange(of: renamingSessionID) { sessionID in
-                    if let sessionID {
-                        dragState.reset()
-                        proxy.scrollTo(sessionID)
-                    }
-                }
-                .onRemarcChange(of: searchText) { newValue in
-                    if !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        dragState.reset()
-                    }
-                }
-                .onDisappear {
-                    dragState.reset()
                 }
             }
             .frame(maxHeight: .infinity)
@@ -742,19 +754,30 @@ private final class SessionDragState: ObservableObject {
         isCommittingDrop = true
     }
 
-    func commitDrop(draggedID: UUID, targetSession: Session, persistence: CommentStore) {
+    func commitDrop(draggedID: UUID, targetSession: Session? = nil, persistence: CommentStore) {
         let hadPreview = orderedSessions != nil
         let snapshot = orderedSessions ?? persistence.activeSessions
         defer { reset() }
         guard let dragged = snapshot.first(where: { $0.id == draggedID }),
-              !dragged.isInbox, !targetSession.isInbox,
-              dragged.isPinned == targetSession.isPinned else {
+              !dragged.isInbox else {
             return
         }
+        if let targetSession {
+            guard !targetSession.isInbox, dragged.isPinned == targetSession.isPinned else {
+                return
+            }
+        } else {
+            guard hadPreview else { return }
+        }
         let group = snapshot.filter { !$0.isInbox && $0.isPinned == dragged.isPinned }
-        let destination = hadPreview
-            ? group.firstIndex(where: { $0.id == draggedID })
-            : group.firstIndex(where: { $0.id == targetSession.id })
+        let destination: Int?
+        if hadPreview {
+            destination = group.firstIndex(where: { $0.id == draggedID })
+        } else if let targetSession {
+            destination = group.firstIndex(where: { $0.id == targetSession.id })
+        } else {
+            destination = nil
+        }
         guard let destination else { return }
         persistence.moveSession(draggedID, toGroupIndex: destination)
     }
@@ -765,6 +788,49 @@ private final class SessionDragState: ObservableObject {
         isCommittingDrop = false
         draggingSessionID = nil
         orderedSessions = nil
+    }
+}
+
+@MainActor
+private struct SessionListDropDelegate: DropDelegate {
+    let isDragEnabled: Bool
+    let dragState: SessionDragState
+    let persistence: CommentStore
+
+    func validateDrop(info: DropInfo) -> Bool {
+        isDragEnabled
+            && info.hasItemsConforming(to: [.plainText])
+            && dragState.draggingSessionID != nil
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard isDragEnabled, dragState.draggingSessionID != nil else {
+            return DropProposal(operation: .forbidden)
+        }
+        return DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        guard isDragEnabled,
+              dragState.draggingSessionID != nil,
+              let provider = info.itemProviders(for: [.plainText]).first else {
+            return false
+        }
+        dragState.beginCommit()
+        let dragState = self.dragState
+        let persistence = self.persistence
+        _ = provider.loadObject(ofClass: NSString.self) { object, _ in
+            let payload = object as? String
+            let draggedID = payload.flatMap(SessionOrderingPolicy.sessionID(fromDragPayload:))
+            Task { @MainActor in
+                if let draggedID {
+                    dragState.commitDrop(draggedID: draggedID, persistence: persistence)
+                } else {
+                    dragState.reset()
+                }
+            }
+        }
+        return true
     }
 }
 
