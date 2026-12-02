@@ -381,38 +381,28 @@ private struct SessionSidebarRow<MenuContent: View>: View {
     var body: some View {
         let brandColor = Color.remarcPrimary(for: colorScheme)
         let selectionTextColor = Color.remarcSidebarSelectionText(for: colorScheme)
-        Button(action: handleClick) {
-            HStack(spacing: 4) {
-                leadingIcon(selectionTextColor: selectionTextColor)
+        HStack(spacing: 4) {
+            leadingIcon(selectionTextColor: selectionTextColor)
 
-                // Let the title draw at its natural width, then clip inside
-                // the space left by the icon and count without an ellipsis.
-                Color.clear
-                    .frame(maxWidth: .infinity)
-                    .overlay(alignment: .leading) {
-                        Text(title)
-                            .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .clipped()
-                    .accessibilityHidden(true)
+            // Let the title draw at its natural width, then clip inside
+            // the space left by the icon and count without an ellipsis.
+            Color.clear
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .leading) {
+                    Text(title)
+                        .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .clipped()
+                .accessibilityHidden(true)
 
-                countBadge
-            }
-            .foregroundStyle(isActive ? selectionTextColor : .primary.opacity(0.82))
-            .padding(.leading, 11)
-            .padding(.trailing, 4)
-            .frame(height: 28)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+            countBadge
         }
-        .buttonStyle(.plain)
-        .help(summaryText)
-        .accessibilityLabel(title)
-        .accessibilityValue(summaryText)
-        .accessibilityHint(session.isPinned ? L10n.tr("Pinned session") : "")
-        .accessibilityAddTraits(isActive ? .isSelected : [])
-        .accessibilityIdentifier("remarc.session.\(session.id.uuidString)")
+        .foregroundStyle(isActive ? selectionTextColor : .primary.opacity(0.82))
+        .padding(.leading, 11)
+        .padding(.trailing, 4)
+        .frame(height: 28)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(isActive
@@ -447,8 +437,16 @@ private struct SessionSidebarRow<MenuContent: View>: View {
             }
         }
         .contentShape(Rectangle())
+        .onTapGesture(perform: handleClick)
+        .help(summaryText)
         .contextMenu { contextMenu() }
-        .accessibilityElement(children: .contain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(summaryText)
+        .accessibilityHint(session.isPinned ? L10n.tr("Pinned session") : "")
+        .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { onTap() }
+        .accessibilityIdentifier("remarc.session.\(session.id.uuidString)")
         .onHover { isHovered = $0 }
         .animation(.easeInOut(duration: 0.15), value: isHovered)
         .opacity(isBeingDeleted ? 0 : (isDragging ? 0.4 : 1))
@@ -703,6 +701,7 @@ private final class SessionDragState: ObservableObject {
         isCommittingDrop = false
         draggingSessionID = sessionID
         orderedSessions = currentSessions
+        debugLog("SessionSidebar: drag started session=\(sessionID.uuidString)")
         cleanupTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
@@ -711,7 +710,8 @@ private final class SessionDragState: ObservableObject {
                 if NSEvent.pressedMouseButtons & 1 == 0 {
                     try? await Task.sleep(for: .milliseconds(250))
                     guard !Task.isCancelled else { return }
-                    if self.draggingSessionID != nil && !self.isCommittingDrop {
+                    if let cancelledID = self.draggingSessionID, !self.isCommittingDrop {
+                        debugLog("SessionSidebar: drag cancelled reset session=\(cancelledID.uuidString)")
                         withAnimation(.easeInOut(duration: 0.15)) {
                             self.reset()
                         }
@@ -779,6 +779,7 @@ private final class SessionDragState: ObservableObject {
             destination = nil
         }
         guard let destination else { return }
+        debugLog("SessionSidebar: commitDrop session=\(draggedID.uuidString) toGroupIndex=\(destination)")
         persistence.moveSession(draggedID, toGroupIndex: destination)
     }
 
