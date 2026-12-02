@@ -71,6 +71,17 @@ public struct BoardColumn: Identifiable, Sendable {
 /// status counts, ordering and per-session grouping. Kept free of SwiftUI so it is testable.
 public enum CommentListQuery {
     package static let searchOptions: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+    package static let commentDragPayloadPrefix = "remarc-comment:"
+
+    package static func dragPayload(forCommentID id: UUID) -> String {
+        "\(commentDragPayloadPrefix)\(id.uuidString)"
+    }
+
+    package static func commentID(fromDragPayload payload: String) -> UUID? {
+        let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix(commentDragPayloadPrefix) else { return nil }
+        return UUID(uuidString: String(trimmed.dropFirst(commentDragPayloadPrefix.count)))
+    }
 
     public enum FocusDirection: Sendable {
         case up, down, left, right

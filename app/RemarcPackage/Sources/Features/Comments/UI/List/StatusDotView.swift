@@ -7,6 +7,7 @@ import SwiftUI
 struct StatusDotView: View {
     @ObservedObject private var localization = LocalizationManager.shared
     let comment: Comment
+    var compact: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
@@ -25,7 +26,7 @@ struct StatusDotView: View {
                 showDropdown()
             }
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: compact ? 3 : 4) {
                 Image(systemName: comment.status.iconName)
                     .font(.system(size: 9, weight: .semibold))
                 Text(comment.status.label)
@@ -36,7 +37,7 @@ struct StatusDotView: View {
                     .opacity(isHovered || isOpen ? 0.8 : 0.45)
             }
             .foregroundStyle(statusColor)
-            .padding(.horizontal, 7)
+            .padding(.horizontal, compact ? 6 : 7)
             .padding(.vertical, 3)
             .background(
                 Capsule()

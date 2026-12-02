@@ -21,12 +21,18 @@ struct TypeLabelStyle: LabelStyle {
     }
 }
 
+enum CardLayout: Equatable, Sendable {
+    case inline
+    case stacked
+}
+
 struct CommentCardView: View {
     @ObservedObject private var localization = LocalizationManager.shared
     let comment: Comment
     var isFocused: Bool = false
     /// Active search terms; matches are highlighted in the reference and body.
     var searchTerms: [String] = []
+    var layout: CardLayout = .inline
 
     @ObservedObject private var persistence = AppServices.shared.comments
     @ObservedObject private var settings = SettingsManager.shared
@@ -37,6 +43,7 @@ struct CommentCardView: View {
     @State private var isWebhookDropdownOpen: Bool = false
     @State private var webhookAnchorRef = AnchorViewRef()
     @State private var isResolvedExpanded = false
+    @State private var stackedThumbnailWidth: CGFloat = 229
     @Environment(\.colorScheme) private var colorScheme
 
     private var showActions: Bool {
@@ -68,9 +75,10 @@ struct CommentCardView: View {
     }
 
     var body: some View {
+        let contentHorizontalPadding: CGFloat = layout == .stacked ? 10 : 12
         VStack(alignment: .leading, spacing: 0) {
             headerView
-                .padding(.horizontal, 12)
+                .padding(.horizontal, contentHorizontalPadding)
                 .padding(.top, 7)
                 .padding(.bottom, 4)
 
@@ -82,6 +90,15 @@ struct CommentCardView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                } else if layout == .stacked {
+                    if let imagePath = leadImagePath {
+                        stackedLeadThumbnailView(imagePath: imagePath)
+                    }
+                    contextBadges
+                    textReferenceView(quoteLineLimit: 2, trailingPadding: 0)
+                    if let commentText = comment.meaningfulCommentText {
+                        commentTextView(commentText, lineLimit: 4)
+                    }
                 } else if let imagePath = leadImagePath {
                     HStack(alignment: .top, spacing: 10) {
                         leadThumbnailView(imagePath: imagePath)
@@ -102,7 +119,7 @@ struct CommentCardView: View {
                     }
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, contentHorizontalPadding)
             .padding(.top, 4)
             .padding(.bottom, 10)
         }
@@ -167,7 +184,41 @@ struct CommentCardView: View {
 
     // MARK: - Header
 
+    @ViewBuilder
     private var headerView: some View {
+        if layout == .stacked {
+            stackedHeaderView
+        } else {
+            inlineHeaderView
+        }
+    }
+
+    private var stackedHeaderView: some View {
+        HStack(spacing: 4) {
+            ZStack(alignment: .leading) {
+                if showActions {
+                    cardActions(compact: true)
+                        .fixedSize()
+                } else {
+                    sourceMetadata
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if comment.status == .reusable {
+                SnippetCopyPill(colorScheme: colorScheme) {
+                    copyComment()
+                }
+                .fixedSize()
+            }
+
+            StatusDotView(comment: comment, compact: true)
+                .fixedSize()
+        }
+        .frame(height: 22)
+    }
+
+    private var inlineHeaderView: some View {
         HStack(spacing: 6) {
             if comment.status == .resolved {
                 Button {
@@ -192,7 +243,7 @@ struct CommentCardView: View {
             }
 
             if showActions {
-                cardActions
+                cardActions(compact: false)
                     .fixedSize()
                     .accessibilityHidden(!showActions)
             }
@@ -236,9 +287,44 @@ struct CommentCardView: View {
     // MARK: - Media Thumbnail
 
     private func leadThumbnailView(imagePath: String) -> some View {
-        ScreenshotThumbnailView(
+        thumbnailView(
             imagePath: imagePath,
             cardFrame: .init(width: 120, minHeight: 56, maxHeight: 90)
+        )
+    }
+
+    private func stackedLeadThumbnailView(imagePath: String) -> some View {
+        thumbnailView(
+            imagePath: imagePath,
+            cardFrame: .init(width: max(120, stackedThumbnailWidth), minHeight: 56, maxHeight: 120)
+        )
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear {
+                        updateStackedThumbnailWidth(geo.size.width)
+                    }
+                    .onRemarcChange(of: geo.size.width) { newWidth in
+                        updateStackedThumbnailWidth(newWidth)
+                    }
+            }
+        )
+    }
+
+    private func updateStackedThumbnailWidth(_ width: CGFloat) {
+        let rounded = floor(width)
+        guard rounded >= 120, abs(rounded - stackedThumbnailWidth) >= 1 else { return }
+        stackedThumbnailWidth = rounded
+    }
+
+    private func thumbnailView(
+        imagePath: String,
+        cardFrame: ScreenshotThumbnailCache.CardFrame
+    ) -> some View {
+        ScreenshotThumbnailView(
+            imagePath: imagePath,
+            cardFrame: cardFrame
         )
         .modifier(ImagePreviewAffordance())
         .contentShape(Rectangle())
@@ -326,29 +412,38 @@ struct CommentCardView: View {
         }
     }
 
-    private var cardActions: some View {
-        HStack(spacing: 4) {
+    private func cardActions(compact: Bool) -> some View {
+        let buttonSize: CGFloat = compact ? 20 : 22
+        let spacing: CGFloat = compact ? 2 : 4
+        return HStack(spacing: spacing) {
             if comment.status != .reusable {
-                cardActionButton(icon: "doc.on.doc", tooltip: L10n.tr("Copy"), tint: Color.remarcPrimary(for: colorScheme)) {
+                cardActionButton(icon: "doc.on.doc", tooltip: L10n.tr("Copy"), tint: Color.remarcPrimary(for: colorScheme), size: buttonSize) {
                     copyComment()
                 }
-                cardActionButton(icon: "play.fill", tooltip: !comment.status.canStartDevelopment
-                                 ? L10n.tr("Set to Open before starting this comment") : L10n.tr("Copy and Start"),
-                                 tint: Color.remarcPrimary(for: colorScheme)) {
-                    if ExportManager.shared.copyCommentAndStartDevelopment(comment) {
-                        ToastManager.shared.show(comment.status != .open
-                                                 ? L10n.tr("Copied to clipboard") : L10n.tr("Copied; set to In Progress"))
-                    } else {
-                        ToastManager.shared.show(L10n.tr("Copy failed; status unchanged"))
+                if comment.status == .deferred {
+                    cardActionButton(icon: "arrow.uturn.backward", tooltip: L10n.tr("Move back to Open"), tint: Color.remarcPrimary(for: colorScheme), size: buttonSize) {
+                        persistence.setCommentStatus(comment.id, to: .open)
+                        ToastManager.shared.show(L10n.tr("Moved to Open"))
                     }
+                } else {
+                    cardActionButton(icon: "play.fill", tooltip: !comment.status.canStartDevelopment
+                                     ? L10n.tr("Set to Open before starting this comment") : L10n.tr("Copy and Start"),
+                                     tint: Color.remarcPrimary(for: colorScheme), size: buttonSize) {
+                        if ExportManager.shared.copyCommentAndStartDevelopment(comment) {
+                            ToastManager.shared.show(comment.status != .open
+                                                     ? L10n.tr("Copied to clipboard") : L10n.tr("Copied; set to In Progress"))
+                        } else {
+                            ToastManager.shared.show(L10n.tr("Copy failed; status unchanged"))
+                        }
+                    }
+                    .disabled(!comment.status.canStartDevelopment)
+                    .opacity(comment.status.canStartDevelopment ? 1 : 0.4)
                 }
-                .disabled(!comment.status.canStartDevelopment)
-                .opacity(comment.status.canStartDevelopment ? 1 : 0.4)
             }
-            cardActionButton(icon: "pencil", tooltip: L10n.tr("Edit"), tint: Color.remarcPrimary(for: colorScheme)) {
+            cardActionButton(icon: "pencil", tooltip: L10n.tr("Edit"), tint: Color.remarcPrimary(for: colorScheme), size: buttonSize) {
                 FloatingEditorController.shared.showForEdit(comment: comment)
             }
-            cardActionButton(icon: "folder", tooltip: L10n.tr("Move to\u{2026}"), tint: Color.remarcPrimary(for: colorScheme)) {
+            cardActionButton(icon: "folder", tooltip: L10n.tr("Move to\u{2026}"), tint: Color.remarcPrimary(for: colorScheme), size: buttonSize) {
                 if isMoveDropdownOpen {
                     DropdownPanelController.shared.dismiss()
                 } else {
@@ -363,7 +458,7 @@ struct CommentCardView: View {
             }
             .overlay(DropdownAnchor(ref: moveAnchorRef).allowsHitTesting(false))
             if !enabledWebhooks.isEmpty {
-                cardActionButton(icon: "paperplane", tooltip: L10n.tr("Send to webhook"), tint: Color.remarcPrimary(for: colorScheme)) {
+                cardActionButton(icon: "paperplane", tooltip: L10n.tr("Send to webhook"), tint: Color.remarcPrimary(for: colorScheme), size: buttonSize) {
                     if enabledWebhooks.count == 1 {
                         WebhookService.shared.sendManually(enabledWebhooks[0], comment: comment)
                     } else if isWebhookDropdownOpen {
@@ -374,7 +469,7 @@ struct CommentCardView: View {
                 }
                 .overlay(DropdownAnchor(ref: webhookAnchorRef).allowsHitTesting(false))
             }
-            cardActionButton(icon: "trash", tooltip: L10n.tr("Delete"), tint: Color.remarcError(for: colorScheme)) {
+            cardActionButton(icon: "trash", tooltip: L10n.tr("Delete"), tint: Color.remarcError(for: colorScheme), size: buttonSize) {
                 showDeleteConfirmation = true
             }
             .popover(isPresented: $showDeleteConfirmation, arrowEdge: .bottom) {
@@ -408,8 +503,8 @@ struct CommentCardView: View {
         SearchHighlight.attributed(text, terms: searchTerms, color: Color.remarcWarning(for: colorScheme).opacity(0.35))
     }
 
-    private func cardActionButton(icon: String, tooltip: String, tint: Color, action: @escaping () -> Void) -> some View {
-        CardActionButton(icon: icon, tooltip: tooltip, tint: tint, action: action)
+    private func cardActionButton(icon: String, tooltip: String, tint: Color, size: CGFloat = 22, action: @escaping () -> Void) -> some View {
+        CardActionButton(icon: icon, tooltip: tooltip, tint: tint, size: size, action: action)
     }
 
     // MARK: - Delete Confirmation
@@ -575,6 +670,7 @@ struct CardActionButton: View {
     let icon: String
     let tooltip: String
     let tint: Color
+    var size: CGFloat = 22
     let action: () -> Void
 
     @State private var isHovered = false
@@ -584,7 +680,7 @@ struct CardActionButton: View {
             Image(systemName: icon)
                 .font(.system(size: 11))
                 .foregroundStyle(isHovered ? tint : .primary.opacity(0.45))
-                .frame(width: 22, height: 22)
+                .frame(width: size, height: size)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

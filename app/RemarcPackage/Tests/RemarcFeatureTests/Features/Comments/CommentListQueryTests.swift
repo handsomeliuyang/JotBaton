@@ -390,4 +390,15 @@ struct CommentListQueryTests {
         #expect(CommentListQuery.sorted([older, newer], newestFirst: true).map(\.commentText) == ["new", "old"])
         #expect(CommentListQuery.sorted([newer, older], newestFirst: false).map(\.commentText) == ["old", "new"])
     }
+
+    @Test("Comment drag payload accepts only remarc-comment prefix with valid UUID")
+    func commentDragPayloadParsing() {
+        let id = UUID()
+        let payload = CommentListQuery.dragPayload(forCommentID: id)
+        #expect(payload == "remarc-comment:\(id.uuidString)")
+        #expect(CommentListQuery.commentID(fromDragPayload: payload) == id)
+        #expect(CommentListQuery.commentID(fromDragPayload: "remarc-session:\(id.uuidString)") == nil)
+        #expect(CommentListQuery.commentID(fromDragPayload: id.uuidString) == nil)
+        #expect(CommentListQuery.commentID(fromDragPayload: "remarc-comment:invalid") == nil)
+    }
 }

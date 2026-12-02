@@ -6,6 +6,7 @@ import FeatureComments
 import FeatureSettings
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 struct PopoverContentView: View {
     @ObservedObject private var localization = LocalizationManager.shared
@@ -45,6 +46,8 @@ struct PopoverContentView: View {
     @State private var observedCommentSnapshot: SessionCommentSnapshot?
     @State private var searchHiddenAt: Date?
     @State private var keyboardScrollTarget: UUID?
+    @StateObject private var cardDragState = BoardCardDragState()
+    @State private var isTasksTabDropTargeted = false
     @FocusState private var isSearchFieldFocused: Bool
 
     /// Reopening the panel within this window resumes the previous search.
@@ -202,6 +205,8 @@ struct PopoverContentView: View {
                 historySearchText = ""
                 isHistorySearching = false
                 historyTab = .comments
+                cardDragState.reset()
+                isTasksTabDropTargeted = false
             }
         }
         .onAppear {
@@ -235,10 +240,30 @@ struct PopoverContentView: View {
         .onRemarcChange(of: persistence.appState.activeSessionID) { _ in
             focusedCommentID = nil
             keyboardScrollTarget = nil
+            cardDragState.reset()
+            isTasksTabDropTargeted = false
         }
         .onRemarcChange(of: listModeStorage) { _ in
             focusedCommentID = nil
             keyboardScrollTarget = nil
+            cardDragState.reset()
+            isTasksTabDropTargeted = false
+        }
+        .onRemarcChange(of: isSearching) { searching in
+            if searching {
+                cardDragState.reset()
+                isTasksTabDropTargeted = false
+            }
+        }
+        .onRemarcChange(of: showingHistory) { history in
+            if history {
+                cardDragState.reset()
+                isTasksTabDropTargeted = false
+            }
+        }
+        .onDisappear {
+            cardDragState.reset()
+            isTasksTabDropTargeted = false
         }
     }
 
@@ -662,7 +687,16 @@ struct PopoverContentView: View {
     private func boardBody(columns: [BoardColumn]) -> some View {
         HStack(spacing: WorkspaceMetrics.boardColumnSpacing) {
             ForEach(columns) { column in
-                boardColumnView(column)
+                BoardColumnView(
+                    column: column,
+                    colorScheme: colorScheme,
+                    keyboardScrollTarget: keyboardScrollTarget,
+                    cardDragState: cardDragState,
+                    persistence: persistence,
+                    cardView: { comment in
+                        boardDraggableCard(for: comment)
+                    }
+                )
             }
         }
         .padding(.horizontal, WorkspaceMetrics.boardPadding)
@@ -670,47 +704,24 @@ struct PopoverContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func boardColumnView(_ column: BoardColumn) -> some View {
-        ZStack {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(spacing: 8) {
-                        ForEach(column.comments) { comment in
-                            commentCard(for: comment)
-                                .id(comment.id)
-                        }
-                    }
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    // Attach inside each column's document so the bridge finds this
-                    // exact scroll view when the pointer is over a column or thumbnail.
-                    .background(MouseWheelScrolling(commentIDs: column.comments.map(\.id)))
-                }
-                .scrollIndicators(.never)
-                .background(ScrollerHider())
-                .onRemarcChange(of: keyboardScrollTarget) { target in
-                    guard let target, column.comments.contains(where: { $0.id == target }) else { return }
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        proxy.scrollTo(target)
-                    }
+    private func boardDraggableCard(for comment: Comment) -> some View {
+        let isDragging = cardDragState.draggingCommentID == comment.id
+        return commentCard(for: comment, layout: .stacked)
+            .opacity(isDragging ? 0.35 : 1)
+            .overlay {
+                if isDragging {
+                    RoundedRectangle(cornerRadius: WorkspaceMetrics.cardCornerRadius, style: .continuous)
+                        .strokeBorder(
+                            Color.remarcPrimary(for: colorScheme).opacity(0.6),
+                            style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+                        )
+                        .allowsHitTesting(false)
                 }
             }
-
-            if column.comments.isEmpty {
-                Text(column.kind.emptyText)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.primary.opacity(0.4))
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 12)
-                    .allowsHitTesting(false)
+            .onDrag {
+                cardDragState.beginDrag(commentID: comment.id)
+                return NSItemProvider(object: CommentListQuery.dragPayload(forCommentID: comment.id) as NSString)
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.remarcBoardColumnSurface(for: colorScheme))
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     // MARK: - Search Card List
@@ -720,7 +731,7 @@ struct PopoverContentView: View {
             ScrollView {
                 VStack(spacing: 8) {
                     ForEach(model.searchResults) { comment in
-                        commentCard(for: comment)
+                        commentCard(for: comment, layout: .inline)
                             .id(comment.id)
                     }
                     if model.searchResults.isEmpty {
@@ -749,11 +760,12 @@ struct PopoverContentView: View {
         }
     }
 
-    private func commentCard(for comment: Comment) -> some View {
+    private func commentCard(for comment: Comment, layout: CardLayout = .inline) -> some View {
         CommentCardView(
             comment: comment,
             isFocused: focusedCommentID == comment.id,
-            searchTerms: searchTerms
+            searchTerms: searchTerms,
+            layout: layout
         )
         .overlay(
             RoundedRectangle(cornerRadius: WorkspaceMetrics.cardCornerRadius, style: .continuous)
@@ -778,6 +790,8 @@ struct PopoverContentView: View {
         let modeSwitchDisabled = isSearching || showingHistory
         let tasksCount = model.sessionCounts.active
         let secondaryCount = model.sessionCounts.deferred + model.sessionCounts.snippets
+        let tasksDropEnabled = listMode == .snippets && !modeSwitchDisabled
+        let tasksDropHighlighted = tasksDropEnabled && isTasksTabDropTargeted && cardDragState.draggingCommentID != nil
 
         return HStack(spacing: 6) {
             HStack(spacing: 2) {
@@ -785,12 +799,20 @@ struct PopoverContentView: View {
                     title: L10n.tr("Tasks"),
                     count: tasksCount,
                     isSelected: listMode == .tasks,
-                    isDisabled: modeSwitchDisabled
+                    isDisabled: modeSwitchDisabled,
+                    isDropHighlighted: tasksDropHighlighted
                 ) {
                     withAnimation(.easeInOut(duration: 0.15)) {
                         setListMode(.tasks)
                     }
                 }
+                .modifier(CommentDropTargetModifier(
+                    enabled: tasksDropEnabled,
+                    isTargeted: $isTasksTabDropTargeted,
+                    targetStatus: .open,
+                    cardDragState: cardDragState,
+                    persistence: persistence
+                ))
                 .accessibilityIdentifier("remarc.footer.mode.tasks")
 
                 boardModeButton(
@@ -1307,6 +1329,7 @@ struct PopoverContentView: View {
         count: Int,
         isSelected: Bool,
         isDisabled: Bool,
+        isDropHighlighted: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         BoardModeSwitchButton(
@@ -1314,6 +1337,7 @@ struct PopoverContentView: View {
             count: count,
             isSelected: isSelected,
             colorScheme: colorScheme,
+            isDropHighlighted: isDropHighlighted,
             action: action
         )
         .disabled(isDisabled)
@@ -1324,6 +1348,211 @@ struct PopoverContentView: View {
             Image(systemName: icon)
         }
         .buttonStyle(RemarcToolbarButtonStyle())
+    }
+}
+
+// MARK: - Board Column View
+
+private struct BoardColumnView<CardContent: View>: View {
+    @ObservedObject private var localization = LocalizationManager.shared
+    let column: BoardColumn
+    let colorScheme: ColorScheme
+    let keyboardScrollTarget: UUID?
+    @ObservedObject var cardDragState: BoardCardDragState
+    @ObservedObject var persistence: CommentStore
+    @ViewBuilder let cardView: (Comment) -> CardContent
+
+    @State private var isDropTargeted = false
+
+    private var statusColor: Color {
+        CommentStatus.color(for: column.kind.targetStatus, colorScheme: colorScheme)
+    }
+
+    private var canAcceptDrop: Bool {
+        guard let draggingID = cardDragState.draggingCommentID,
+              let dragged = persistence.activeComments.first(where: { $0.id == draggingID }) else {
+            return false
+        }
+        return dragged.status != column.kind.targetStatus
+    }
+
+    private var showDropHighlight: Bool {
+        isDropTargeted && canAcceptDrop
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if showDropHighlight {
+                Text(L10n.tr("Drop to set as \(column.kind.title)"))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(statusColor)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .padding(.horizontal, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(statusColor.opacity(colorScheme == .dark ? 0.14 : 0.08))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(
+                                statusColor.opacity(0.75),
+                                style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+                            )
+                    )
+                    .padding(.horizontal, 8)
+                    .padding(.top, 8)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+
+            ZStack {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(spacing: 8) {
+                            ForEach(column.comments) { comment in
+                                cardView(comment)
+                                    .id(comment.id)
+                            }
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        // Attach inside each column's document so the bridge finds this
+                        // exact scroll view when the pointer is over a column or thumbnail.
+                        .background(MouseWheelScrolling(commentIDs: column.comments.map(\.id)))
+                    }
+                    .scrollIndicators(.never)
+                    .background(ScrollerHider())
+                    .onRemarcChange(of: keyboardScrollTarget) { target in
+                        guard let target, column.comments.contains(where: { $0.id == target }) else { return }
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            proxy.scrollTo(target)
+                        }
+                    }
+                }
+
+                if column.comments.isEmpty && !showDropHighlight {
+                    Text(column.kind.emptyText)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.primary.opacity(0.4))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12)
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.remarcBoardColumnSurface(for: colorScheme))
+        )
+        .overlay {
+            if showDropHighlight {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(statusColor, lineWidth: 1.5)
+                    .allowsHitTesting(false)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .animation(.easeInOut(duration: 0.15), value: showDropHighlight)
+        .modifier(CommentDropTargetModifier(
+            enabled: true,
+            isTargeted: $isDropTargeted,
+            targetStatus: column.kind.targetStatus,
+            cardDragState: cardDragState,
+            persistence: persistence
+        ))
+    }
+}
+
+// MARK: - Board Card Drag State
+
+@MainActor
+private final class BoardCardDragState: ObservableObject {
+    @Published var draggingCommentID: UUID?
+
+    private var cleanupTask: Task<Void, Never>?
+    private var isCommittingDrop = false
+
+    func beginDrag(commentID: UUID) {
+        cleanupTask?.cancel()
+        isCommittingDrop = false
+        draggingCommentID = commentID
+        cleanupTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, !Task.isCancelled else { return }
+                guard self.draggingCommentID != nil else { return }
+                if NSEvent.pressedMouseButtons & 1 == 0 {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    guard !Task.isCancelled else { return }
+                    if self.draggingCommentID != nil && !self.isCommittingDrop {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            self.reset()
+                        }
+                    }
+                    return
+                }
+            }
+        }
+    }
+
+    func beginCommit() {
+        isCommittingDrop = true
+    }
+
+    func finishDrop(commentID: UUID, targetStatus: CommentStatus, persistence: CommentStore) {
+        defer { reset() }
+        guard let existing = persistence.activeComments.first(where: { $0.id == commentID }),
+              existing.status != targetStatus else {
+            return
+        }
+        persistence.setCommentStatus(commentID, to: targetStatus)
+    }
+
+    func reset() {
+        cleanupTask?.cancel()
+        cleanupTask = nil
+        isCommittingDrop = false
+        draggingCommentID = nil
+    }
+}
+
+private struct CommentDropTargetModifier: ViewModifier {
+    let enabled: Bool
+    @Binding var isTargeted: Bool
+    let targetStatus: CommentStatus
+    let cardDragState: BoardCardDragState
+    let persistence: CommentStore
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.onDrop(of: [.plainText], isTargeted: $isTargeted) { providers in
+                guard let provider = providers.first else {
+                    cardDragState.reset()
+                    return false
+                }
+                cardDragState.beginCommit()
+                let dragState = cardDragState
+                let store = persistence
+                let destinationStatus = targetStatus
+                _ = provider.loadObject(ofClass: NSString.self) { object, _ in
+                    let payload = object as? String
+                    let commentID = payload.flatMap(CommentListQuery.commentID(fromDragPayload:))
+                    Task { @MainActor in
+                        if let commentID {
+                            dragState.finishDrop(commentID: commentID, targetStatus: destinationStatus, persistence: store)
+                        } else {
+                            dragState.reset()
+                        }
+                    }
+                }
+                return true
+            }
+        } else {
+            content
+        }
     }
 }
 
