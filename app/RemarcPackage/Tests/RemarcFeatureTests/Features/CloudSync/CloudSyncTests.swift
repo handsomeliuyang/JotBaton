@@ -242,6 +242,33 @@ struct SyncMergeTests {
         #expect(merged.comments.map(\.id) == [deleted.id])
         #expect(merged.orphanedImages.isEmpty)
     }
+
+    @Test func sessionSortIndexMergesSingleSideAndConvergesOnTie() {
+        let base = state([], sessions: [session])
+        var onA = session
+        onA.sortIndex = 1
+        var onB = session
+        onB.name = "Renamed on B"
+
+        // Single-sided sortIndex change survives alongside an unrelated edit on the other Mac.
+        let single = converge(base: base, a: state([], sessions: [onA]), b: state([], sessions: [onB]))
+        #expect(single.state.sessions.first { $0.id == session.id }?.sortIndex == 1)
+        #expect(single.state.sessions.first { $0.id == session.id }?.name == "Renamed on B")
+
+        // Both sides changed sortIndex: both Macs converge on the tie-break winner (macB > macA).
+        var conflictA = session
+        conflictA.sortIndex = 0
+        var conflictB = session
+        conflictB.sortIndex = 2
+        let onAResult = SyncMerge.merge(base: SyncProjection.make(base), local: state([], sessions: [conflictA]),
+                                        remote: SyncProjection.make(state([], sessions: [conflictB])),
+                                        localWinsTie: macA.uuidString > macB.uuidString, remoteName: "B", now: t0)
+        let onBResult = SyncMerge.merge(base: SyncProjection.make(base), local: state([], sessions: [conflictB]),
+                                        remote: SyncProjection.make(state([], sessions: [conflictA])),
+                                        localWinsTie: macB.uuidString > macA.uuidString, remoteName: "A", now: t0)
+        #expect(onAResult.state.sessions.first { $0.id == session.id }?.sortIndex == 2)
+        #expect(onBResult.state.sessions.first { $0.id == session.id }?.sortIndex == 2)
+    }
 }
 
 @Suite("Sync image files")

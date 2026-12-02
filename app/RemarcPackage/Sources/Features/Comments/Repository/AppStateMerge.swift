@@ -89,6 +89,7 @@ package enum AppStateMerge {
         }
         pick(\.name)
         pick(\.isPinned)
+        pick(\.sortIndex)
         pick(\.origin)
         pick(\.isDeleted)
         pick(\.deletedAt)

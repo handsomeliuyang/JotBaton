@@ -129,6 +129,7 @@ package enum SyncMerge {
         var out = local
         take(\.name, base: base, local: local, remote: remote, into: &out, localWinsTie: localWinsTie)
         take(\.isPinned, base: base, local: local, remote: remote, into: &out, localWinsTie: localWinsTie)
+        take(\.sortIndex, base: base, local: local, remote: remote, into: &out, localWinsTie: localWinsTie)
         take(\.origin, base: base, local: local, remote: remote, into: &out, localWinsTie: localWinsTie)
         mergeDeletion(\.isDeleted, \.deletedAt, base: base, local: local, remote: remote, into: &out)
         mergeDeletion(\.isAutoDismissed, \.autoDismissedAt, base: base, local: local, remote: remote, into: &out)

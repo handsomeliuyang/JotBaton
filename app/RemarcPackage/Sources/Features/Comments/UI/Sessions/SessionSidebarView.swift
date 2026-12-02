@@ -1,9 +1,11 @@
+import AppKit
 import CoreLocalization
 import CorePlatform
 import CoreTheme
 import CoreUI
 import FeatureComments
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - Session Sidebar
 
@@ -22,9 +24,17 @@ struct SessionSidebarView: View {
     @State private var pendingNewSessionID: UUID?
     @State private var deletingSessionIDs: Set<UUID> = []
     @State private var searchText = ""
+    @StateObject private var dragState = SessionDragState()
     @FocusState private var isSearchFocused: Bool
 
+    private var isDragEnabled: Bool {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && renamingSessionID == nil
+    }
+
     private var visibleSessions: [Session] {
+        if isDragEnabled, let ordered = dragState.orderedSessions {
+            return ordered
+        }
         let ordered = persistence.activeSessions
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         return ordered.filter {
@@ -73,6 +83,8 @@ struct SessionSidebarView: View {
                 .onRemarcChange(of: popoverController.isVisible) { visible in
                     if visible, let activeID = persistence.appState.activeSessionID {
                         proxy.scrollTo(activeID)
+                    } else if !visible {
+                        dragState.reset()
                     }
                 }
                 .onRemarcChange(of: persistence.appState.activeSessionID) { newID in
@@ -83,8 +95,17 @@ struct SessionSidebarView: View {
                 }
                 .onRemarcChange(of: renamingSessionID) { sessionID in
                     if let sessionID {
+                        dragState.reset()
                         proxy.scrollTo(sessionID)
                     }
+                }
+                .onRemarcChange(of: searchText) { newValue in
+                    if !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        dragState.reset()
+                    }
+                }
+                .onDisappear {
+                    dragState.reset()
                 }
             }
             .frame(maxHeight: .infinity)
@@ -164,6 +185,7 @@ struct SessionSidebarView: View {
     // MARK: - Selection
 
     private func select(_ session: Session) {
+        dragState.reset()
         commitActiveRename()
         persistence.setActiveSession(session.id)
         onSelect()
@@ -172,19 +194,36 @@ struct SessionSidebarView: View {
     // MARK: - Session Row
 
     private func sessionRow(for session: Session, counts: [UUID: Int]) -> some View {
-        SessionSidebarRow(
+        let canDrag = isDragEnabled && !session.isInbox
+        let isDragging = dragState.draggingSessionID == session.id
+        return SessionSidebarRow(
             session: session,
             title: displayName(session),
             isActive: persistence.appState.activeSessionID == session.id,
             commentCount: counts[session.id] ?? 0,
             colorScheme: colorScheme,
             isBeingDeleted: deletingSessionIDs.contains(session.id),
+            canDrag: canDrag,
+            isDragging: isDragging,
             onTap: { select(session) },
             onDoubleClick: {
                 guard !session.isInbox else { return }
                 beginRename(session)
             },
             contextMenu: { sessionContextMenu(for: session) }
+        )
+        .modifier(SessionRowDragModifier(enabled: canDrag) {
+            dragState.beginDrag(sessionID: session.id, currentSessions: persistence.activeSessions)
+            return NSItemProvider(object: SessionOrderingPolicy.dragPayload(for: session.id) as NSString)
+        })
+        .onDrop(
+            of: [.plainText],
+            delegate: SessionReorderDropDelegate(
+                targetSession: session,
+                isDragEnabled: isDragEnabled,
+                dragState: dragState,
+                persistence: persistence
+            )
         )
     }
 
@@ -316,6 +355,8 @@ private struct SessionSidebarRow<MenuContent: View>: View {
     let commentCount: Int
     let colorScheme: ColorScheme
     var isBeingDeleted: Bool = false
+    var canDrag: Bool = false
+    var isDragging: Bool = false
     let onTap: () -> Void
     let onDoubleClick: () -> Void
     @ViewBuilder let contextMenu: () -> MenuContent
@@ -345,7 +386,7 @@ private struct SessionSidebarRow<MenuContent: View>: View {
                 countBadge
             }
             .foregroundStyle(isActive ? selectionTextColor : .primary.opacity(0.82))
-            .padding(.leading, 8)
+            .padding(.leading, 11)
             .padding(.trailing, 4)
             .frame(height: 28)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -372,12 +413,31 @@ private struct SessionSidebarRow<MenuContent: View>: View {
                     .padding(.vertical, 7)
             }
         }
+        .overlay(alignment: .leading) {
+            if canDrag && (isHovered || isDragging) {
+                SessionDragGrip()
+                    .foregroundStyle(isActive ? selectionTextColor.opacity(0.55) : .primary.opacity(0.35))
+                    .padding(.leading, 3.5)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .overlay {
+            if isDragging {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(
+                        brandColor.opacity(0.6),
+                        style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+                    )
+                    .allowsHitTesting(false)
+            }
+        }
         .contentShape(Rectangle())
         .contextMenu { contextMenu() }
         .accessibilityElement(children: .contain)
         .onHover { isHovered = $0 }
         .animation(.easeInOut(duration: 0.15), value: isHovered)
-        .opacity(isBeingDeleted ? 0 : 1)
+        .opacity(isBeingDeleted ? 0 : (isDragging ? 0.4 : 1))
         .frame(height: isBeingDeleted ? 0 : nil)
         .clipped()
     }
@@ -583,5 +643,175 @@ enum SessionNaming {
             n = n / 26 - 1
         } while n >= 0
         return result
+    }
+}
+
+// MARK: - Session Drag Reordering
+
+/// Six-dot grip shown on hover at the leading edge of draggable session rows.
+private struct SessionDragGrip: View {
+    var body: some View {
+        VStack(spacing: 2) {
+            ForEach(0..<3, id: \.self) { _ in
+                HStack(spacing: 2) {
+                    Circle().frame(width: 2, height: 2)
+                    Circle().frame(width: 2, height: 2)
+                }
+            }
+        }
+    }
+}
+
+private struct SessionRowDragModifier: ViewModifier {
+    let enabled: Bool
+    let provider: () -> NSItemProvider
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.onDrag(provider)
+        } else {
+            content
+        }
+    }
+}
+
+@MainActor
+private final class SessionDragState: ObservableObject {
+    @Published var draggingSessionID: UUID?
+    @Published var orderedSessions: [Session]?
+
+    private var cleanupTask: Task<Void, Never>?
+    private var isCommittingDrop = false
+
+    func beginDrag(sessionID: UUID, currentSessions: [Session]) {
+        cleanupTask?.cancel()
+        isCommittingDrop = false
+        draggingSessionID = sessionID
+        orderedSessions = currentSessions
+        cleanupTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, !Task.isCancelled else { return }
+                guard self.draggingSessionID != nil else { return }
+                if NSEvent.pressedMouseButtons & 1 == 0 {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    guard !Task.isCancelled else { return }
+                    if self.draggingSessionID != nil && !self.isCommittingDrop {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            self.reset()
+                        }
+                    }
+                    return
+                }
+            }
+        }
+    }
+
+    func canDrop(onto targetSession: Session) -> Bool {
+        guard let draggedID = draggingSessionID,
+              let sessions = orderedSessions,
+              let dragged = sessions.first(where: { $0.id == draggedID }) else {
+            return false
+        }
+        return !dragged.isInbox && !targetSession.isInbox && dragged.isPinned == targetSession.isPinned
+    }
+
+    func previewMove(to targetSession: Session) {
+        guard let draggedID = draggingSessionID,
+              draggedID != targetSession.id,
+              var sessions = orderedSessions,
+              let fromIndex = sessions.firstIndex(where: { $0.id == draggedID }),
+              let toIndex = sessions.firstIndex(where: { $0.id == targetSession.id }) else {
+            return
+        }
+        let dragged = sessions[fromIndex]
+        guard !dragged.isInbox, !targetSession.isInbox, dragged.isPinned == targetSession.isPinned else {
+            return
+        }
+        withAnimation(.easeInOut(duration: 0.15)) {
+            let moved = sessions.remove(at: fromIndex)
+            sessions.insert(moved, at: toIndex)
+            orderedSessions = sessions
+        }
+    }
+
+    func beginCommit() {
+        isCommittingDrop = true
+    }
+
+    func commitDrop(draggedID: UUID, targetSession: Session, persistence: CommentStore) {
+        let hadPreview = orderedSessions != nil
+        let snapshot = orderedSessions ?? persistence.activeSessions
+        defer { reset() }
+        guard let dragged = snapshot.first(where: { $0.id == draggedID }),
+              !dragged.isInbox, !targetSession.isInbox,
+              dragged.isPinned == targetSession.isPinned else {
+            return
+        }
+        let group = snapshot.filter { !$0.isInbox && $0.isPinned == dragged.isPinned }
+        let destination = hadPreview
+            ? group.firstIndex(where: { $0.id == draggedID })
+            : group.firstIndex(where: { $0.id == targetSession.id })
+        guard let destination else { return }
+        persistence.moveSession(draggedID, toGroupIndex: destination)
+    }
+
+    func reset() {
+        cleanupTask?.cancel()
+        cleanupTask = nil
+        isCommittingDrop = false
+        draggingSessionID = nil
+        orderedSessions = nil
+    }
+}
+
+@MainActor
+private struct SessionReorderDropDelegate: DropDelegate {
+    let targetSession: Session
+    let isDragEnabled: Bool
+    let dragState: SessionDragState
+    let persistence: CommentStore
+
+    func validateDrop(info: DropInfo) -> Bool {
+        isDragEnabled
+            && info.hasItemsConforming(to: [.plainText])
+            && dragState.canDrop(onto: targetSession)
+    }
+
+    func dropEntered(info: DropInfo) {
+        guard isDragEnabled else { return }
+        dragState.previewMove(to: targetSession)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard isDragEnabled, dragState.canDrop(onto: targetSession) else {
+            return DropProposal(operation: .forbidden)
+        }
+        return DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        guard isDragEnabled,
+              dragState.canDrop(onto: targetSession),
+              let provider = info.itemProviders(for: [.plainText]).first else {
+            dragState.reset()
+            return false
+        }
+        dragState.beginCommit()
+        let dragState = self.dragState
+        let targetSession = self.targetSession
+        let persistence = self.persistence
+        _ = provider.loadObject(ofClass: NSString.self) { object, _ in
+            let payload = object as? String
+            let draggedID = payload.flatMap(SessionOrderingPolicy.sessionID(fromDragPayload:))
+            Task { @MainActor in
+                if let draggedID {
+                    dragState.commitDrop(draggedID: draggedID, targetSession: targetSession, persistence: persistence)
+                } else {
+                    dragState.reset()
+                }
+            }
+        }
+        return true
     }
 }

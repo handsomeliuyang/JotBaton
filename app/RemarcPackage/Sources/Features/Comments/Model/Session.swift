@@ -18,6 +18,8 @@ public struct Session: Codable, Identifiable, Equatable, Sendable {
     public var autoDismissedAt: Date?
     /// A user-kept project entry, independent of its retained comment count.
     public var isPinned: Bool
+    /// Optional manual ordering index within the session's group (pinned or ordinary).
+    public var sortIndex: Double?
     /// Time this Mac first observed a continuously empty, active session.
     public var emptySince: Date?
     public var origin: SessionOrigin
@@ -36,7 +38,7 @@ public struct Session: Codable, Identifiable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, createdAt, isDeleted, deletedAt
-        case isAutoDismissed, autoDismissedAt, emptySince, isPinned
+        case isAutoDismissed, autoDismissedAt, emptySince, isPinned, sortIndex
         case origin
     }
 
@@ -51,7 +53,8 @@ public struct Session: Codable, Identifiable, Equatable, Sendable {
         origin: SessionOrigin = .manual,
         unknownFields: [String: JSONValue] = [:],
         emptySince: Date? = nil,
-        isPinned: Bool = false
+        isPinned: Bool = false,
+        sortIndex: Double? = nil
     ) {
         self.id = id
         self.name = name
@@ -62,6 +65,7 @@ public struct Session: Codable, Identifiable, Equatable, Sendable {
         self.autoDismissedAt = autoDismissedAt
         self.emptySince = emptySince
         self.isPinned = isPinned
+        self.sortIndex = sortIndex
         self.origin = origin
         self.unknownFields = unknownFields
         self.rawOrigin = origin.rawValue
@@ -78,6 +82,7 @@ public struct Session: Codable, Identifiable, Equatable, Sendable {
         autoDismissedAt = try container.decodeIfPresent(Date.self, forKey: .autoDismissedAt)
         emptySince = try container.decodeIfPresent(Date.self, forKey: .emptySince)
         isPinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        sortIndex = try container.decodeIfPresent(Double.self, forKey: .sortIndex)
         // Decoded through the raw string, never as the enum directly.
         // `decodeIfPresent` returns nil only for an absent key - a *present*
         // value the enum does not know throws, which would fail the whole
@@ -93,7 +98,7 @@ public struct Session: Codable, Identifiable, Equatable, Sendable {
 
     private static let modelledKeys: Set<String> = [
         "id", "name", "createdAt", "isDeleted", "deletedAt",
-        "isAutoDismissed", "autoDismissedAt", "emptySince", "isPinned", "origin",
+        "isAutoDismissed", "autoDismissedAt", "emptySince", "isPinned", "sortIndex", "origin",
     ]
 
     public func encode(to encoder: Encoder) throws {
@@ -108,6 +113,7 @@ public struct Session: Codable, Identifiable, Equatable, Sendable {
         try container.encodeIfPresent(emptySince, forKey: .emptySince)
         // Omit the default for compatibility with older snapshots and writers.
         if isPinned { try container.encode(true, forKey: .isPinned) }
+        try container.encodeIfPresent(sortIndex, forKey: .sortIndex)
         // An unrecognised origin round-trips as its original string.
         if let rawOrigin, SessionOrigin(rawValue: rawOrigin) == nil {
             try container.encode(rawOrigin, forKey: .origin)

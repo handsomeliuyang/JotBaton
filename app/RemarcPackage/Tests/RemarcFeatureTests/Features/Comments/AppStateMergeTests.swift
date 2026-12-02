@@ -174,4 +174,35 @@ extension AppStateMergeTests {
 
         XCTAssertEqual(merged.totalCommentsCreated, 7, "both additions must count")
     }
+
+    func testSessionSortIndexMergeSingleSideAndTieBreak() {
+        let id = UUID()
+        let base = AppState(sessions: [session(id, name: "Proj")], comments: [])
+
+        // Only theirs changed sortIndex; ours renamed the session.
+        var ours = base
+        ours.sessions[0].name = "Renamed"
+        var theirs = base
+        theirs.sessions[0].sortIndex = 2
+        let fromTheirs = AppStateMerge.merge(base: base, ours: ours, theirs: theirs)
+        XCTAssertEqual(fromTheirs.sessions[0].name, "Renamed")
+        XCTAssertEqual(fromTheirs.sessions[0].sortIndex, 2)
+
+        // Only ours changed sortIndex; theirs renamed the session.
+        var oursSort = base
+        oursSort.sessions[0].sortIndex = 1
+        var theirsRename = base
+        theirsRename.sessions[0].name = "Remote"
+        let fromOurs = AppStateMerge.merge(base: base, ours: oursSort, theirs: theirsRename)
+        XCTAssertEqual(fromOurs.sessions[0].name, "Remote")
+        XCTAssertEqual(fromOurs.sessions[0].sortIndex, 1)
+
+        // Both sides changed sortIndex; local UI (ours) wins the tie.
+        var oursBoth = base
+        oursBoth.sessions[0].sortIndex = 0
+        var theirsBoth = base
+        theirsBoth.sessions[0].sortIndex = 3
+        let bothChanged = AppStateMerge.merge(base: base, ours: oursBoth, theirs: theirsBoth)
+        XCTAssertEqual(bothChanged.sessions[0].sortIndex, 0)
+    }
 }

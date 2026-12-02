@@ -49,6 +49,11 @@ extension CommentStore {
         scheduleSave()
     }
 
+    public func moveSession(_ id: UUID, toGroupIndex destination: Int) {
+        guard SessionOrderingPolicy.move(id, toGroupIndex: destination, in: &appState) else { return }
+        scheduleSave()
+    }
+
     public func deleteSession(_ id: UUID) {
         guard !pinnedSessionIDs.contains(id) else {
             // A durable write is staging a comment into this session. Validation
