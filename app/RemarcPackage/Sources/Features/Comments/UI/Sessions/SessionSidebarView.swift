@@ -53,7 +53,19 @@ struct SessionSidebarView: View {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical) {
                         LazyVStack(spacing: 2) {
-                            ForEach(visibleSessions) { session in
+                            let sessions = visibleSessions
+                            ForEach(Array(sessions.enumerated()), id: \.element.id) { index, session in
+                                if index > 0,
+                                   sessions[index - 1].isPinned,
+                                   !sessions[index - 1].isInbox,
+                                   !session.isPinned,
+                                   !session.isInbox {
+                                    Rectangle()
+                                        .fill(Color.remarcHairline(for: colorScheme))
+                                        .frame(height: 1)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 4)
+                                }
                                 if renamingSessionID == session.id {
                                     inlineRenameField(for: session)
                                         .padding(.horizontal, 4)
@@ -64,7 +76,7 @@ struct SessionSidebarView: View {
                                         .id(session.id)
                                 }
                             }
-                            if visibleSessions.isEmpty {
+                            if sessions.isEmpty {
                                 Text(L10n.tr("No results"))
                                     .font(.system(size: 11))
                                     .foregroundStyle(.secondary)
@@ -471,14 +483,11 @@ private struct SessionSidebarRow<MenuContent: View>: View {
         .frame(width: 16, height: 16)
         .overlay(alignment: .bottomTrailing) {
             if session.isPinned && !session.isInbox {
-                Image(systemName: "pin.fill")
-                    .font(.system(size: 5.5, weight: .bold))
-                    .foregroundStyle(.white)
-                    .rotationEffect(.degrees(35))
-                    .frame(width: 9, height: 9)
-                    .background(Circle().fill(isActive ? Color.remarcButtonBase(for: colorScheme) : Color.remarcSecondary(for: colorScheme)))
+                Circle()
+                    .fill(isActive ? selectionTextColor : Color.remarcIconRest(for: colorScheme))
+                    .frame(width: 7, height: 7)
                     .overlay(Circle().strokeBorder(Color.remarcSidebarRowKnockout(for: colorScheme), lineWidth: 1))
-                    .offset(x: 3, y: 2)
+                    .offset(x: 2, y: 1.5)
                     .accessibilityHidden(true)
             }
         }

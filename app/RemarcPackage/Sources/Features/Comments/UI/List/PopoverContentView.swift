@@ -158,6 +158,7 @@ struct PopoverContentView: View {
                 commentPane(model: model)
                     .frame(minWidth: WorkspaceMetrics.commentPaneWidth,
                            maxWidth: fillWidth ? .infinity : WorkspaceMetrics.commentPaneWidth)
+                    .background(Color.remarcPanelBase(for: colorScheme))
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("remarc.comments.pane")
             }
