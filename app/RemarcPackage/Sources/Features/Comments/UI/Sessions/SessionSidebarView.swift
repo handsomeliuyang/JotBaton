@@ -11,8 +11,6 @@ import UniformTypeIdentifiers
 
 /// Permanent session navigation beside the original-width comment pane.
 struct SessionSidebarView: View {
-    var statusFilters: Set<CommentStatusFilter> = []
-    var mode: CommentListMode = .tasks
     var onSelect: () -> Void = {}
     @ObservedObject private var localization = LocalizationManager.shared
     @ObservedObject private var persistence = AppServices.shared.comments
@@ -47,7 +45,7 @@ struct SessionSidebarView: View {
     }
 
     var body: some View {
-        let counts = CommentListQuery.countsBySession(of: persistence.allComments, statuses: statusFilters, mode: mode)
+        let counts = CommentListQuery.sessionCounts(of: persistence.allComments)
         VStack(spacing: 0) {
             searchHeader
 
@@ -193,14 +191,14 @@ struct SessionSidebarView: View {
 
     // MARK: - Session Row
 
-    private func sessionRow(for session: Session, counts: [UUID: Int]) -> some View {
+    private func sessionRow(for session: Session, counts: [UUID: CommentListQuery.SessionCounts]) -> some View {
         let canDrag = isDragEnabled && !session.isInbox
         let isDragging = dragState.draggingSessionID == session.id
         return SessionSidebarRow(
             session: session,
             title: displayName(session),
             isActive: persistence.appState.activeSessionID == session.id,
-            commentCount: counts[session.id] ?? 0,
+            counts: counts[session.id] ?? CommentListQuery.SessionCounts(),
             colorScheme: colorScheme,
             isBeingDeleted: deletingSessionIDs.contains(session.id),
             canDrag: canDrag,
@@ -352,7 +350,7 @@ private struct SessionSidebarRow<MenuContent: View>: View {
     let session: Session
     let title: String
     let isActive: Bool
-    let commentCount: Int
+    let counts: CommentListQuery.SessionCounts
     let colorScheme: ColorScheme
     var isBeingDeleted: Bool = false
     var canDrag: Bool = false
@@ -363,6 +361,10 @@ private struct SessionSidebarRow<MenuContent: View>: View {
 
     @State private var isHovered = false
     @State private var lastClickDate: Date?
+
+    private var summaryText: String {
+        L10n.tr("\(title) · To do \(counts.active) · On hold \(counts.deferred) · Snippets \(counts.snippets)")
+    }
 
     var body: some View {
         let brandColor = Color.remarcPrimary(for: colorScheme)
@@ -393,9 +395,9 @@ private struct SessionSidebarRow<MenuContent: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(title)
+        .help(summaryText)
         .accessibilityLabel(title)
-        .accessibilityValue(L10n.tr("\(commentCount) comments"))
+        .accessibilityValue(summaryText)
         .accessibilityHint(session.isPinned ? L10n.tr("Pinned session") : "")
         .accessibilityAddTraits(isActive ? .isSelected : [])
         .accessibilityIdentifier("remarc.session.\(session.id.uuidString)")
@@ -473,16 +475,17 @@ private struct SessionSidebarRow<MenuContent: View>: View {
     }
 
     private var countBadge: some View {
-        Text("\(commentCount)")
+        let activeCount = counts.active
+        return Text("\(activeCount)")
             .font(.system(size: 10, weight: .semibold, design: .rounded))
             .monospacedDigit()
-            .foregroundStyle(commentCount == 0
+            .foregroundStyle(activeCount == 0
                 ? AnyShapeStyle(.primary.opacity(0.28))
                 : isActive ? AnyShapeStyle(Color.white) : AnyShapeStyle(Color.remarcSidebarBadgeText(for: colorScheme)))
             .padding(.horizontal, 4)
             .frame(minWidth: 16, minHeight: 15)
             .background(
-                Capsule().fill(commentCount == 0
+                Capsule().fill(activeCount == 0
                     ? Color.clear
                     : isActive ? Color.remarcButtonBase(for: colorScheme) : Color.remarcSidebarControlFill(for: colorScheme))
             )

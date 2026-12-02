@@ -200,49 +200,48 @@ struct CommentListQueryTests {
         #expect(afterOldest == beforeOldest)
     }
 
-    @Test("Each session count follows the active mode and selected chips, excluding deleted comments")
+    @Test("Session counts separate active, deferred, and snippet buckets while excluding deleted and resolved comments")
     func sidebarStatusCounts() {
         let a = UUID(), b = UUID(), empty = UUID()
-        var deleted = comment(status: .open, session: a)
-        deleted.isDeleted = true
+        var deletedOpen = comment(status: .open, session: a)
+        deletedOpen.isDeleted = true
+        var deletedDeferred = comment(status: .deferred, session: a)
+        deletedDeferred.isDeleted = true
         var deletedSnippet = comment(status: .reusable, session: b)
         deletedSnippet.isDeleted = true
-        let items = [comment(status: .open, session: a), comment(status: .reusable, session: a),
-                     comment(status: .inProgress, session: a), comment(status: .resolved, session: a),
-                     comment(status: .resolved, session: b), deleted, deletedSnippet]
-        let allTasks = CommentListQuery.countsBySession(of: items, statuses: [], mode: .tasks)
-        #expect(allTasks[a] == 3)
-        #expect(allTasks[b] == 1)
-        #expect(allTasks[empty, default: 0] == 0)
-        let progress = CommentListQuery.countsBySession(of: items, statuses: [.inProgress], mode: .tasks)
-        #expect(progress[a] == 1)
-        #expect(progress[b, default: 0] == 0)
-        #expect(CommentListQuery.countsBySession(of: items, statuses: [.open, .inProgress], mode: .tasks)[a] == 2)
-        let snippets = CommentListQuery.countsBySession(of: items, statuses: [.open, .inProgress], mode: .snippets)
-        #expect(snippets[a] == 1)
-        #expect(snippets[b, default: 0] == 0)
+        let items = [
+            comment(status: .open, session: a),
+            comment(status: .inProgress, session: a),
+            comment(status: .deferred, session: a),
+            comment(status: .reusable, session: a),
+            comment(status: .resolved, session: a),
+            comment(status: .resolved, session: b),
+            deletedOpen,
+            deletedDeferred,
+            deletedSnippet,
+        ]
+        let counts = CommentListQuery.sessionCounts(of: items)
+        #expect(counts[a] == CommentListQuery.SessionCounts(active: 2, deferred: 1, snippets: 1))
+        #expect(counts[b] == nil)
+        #expect(counts[empty] == nil)
     }
 
-    @Test("Status edits and session moves update counts using the same rule as the header")
+    @Test("Status edits and session moves update sessionCounts accurately")
     func sidebarCountsAfterEdits() {
         let a = UUID(), b = UUID()
-        var items = [comment(status: .open, session: a), comment(status: .inProgress, session: a),
-                     comment(status: .reusable, session: a)]
-        items[0].status = .inProgress
-        #expect(CommentListQuery.countsBySession(of: items, statuses: [.open], mode: .tasks)[a, default: 0] == 0)
-        #expect(CommentListQuery.countsBySession(of: items, statuses: [.inProgress], mode: .tasks)[a] == 2)
+        var items = [
+            comment(status: .open, session: a),
+            comment(status: .inProgress, session: a),
+            comment(status: .reusable, session: a),
+        ]
+        items[0].status = .deferred
+        #expect(CommentListQuery.sessionCounts(of: items)[a] == CommentListQuery.SessionCounts(active: 1, deferred: 1, snippets: 1))
+
         items[1].status = .resolved
         items[1].sessionID = b
-        for session in [a, b] {
-            let scoped = items.filter { $0.sessionID == session }
-            let header = CommentListQuery.counts(of: scoped)
-            for filter in CommentStatusFilter.displayOrder {
-                let sidebar = CommentListQuery.countsBySession(of: items, statuses: [filter], mode: .tasks)
-                #expect(sidebar[session, default: 0] == header[filter, default: 0])
-            }
-            let sidebarSnippets = CommentListQuery.countsBySession(of: items, statuses: [.open, .inProgress], mode: .snippets)
-            #expect(sidebarSnippets[session, default: 0] == header[.reusable, default: 0])
-        }
+        items[2].sessionID = b
+        #expect(CommentListQuery.sessionCounts(of: items)[a] == CommentListQuery.SessionCounts(active: 0, deferred: 1, snippets: 0))
+        #expect(CommentListQuery.sessionCounts(of: items)[b] == CommentListQuery.SessionCounts(active: 0, deferred: 0, snippets: 1))
     }
 
     @Test("Selection round-trips through storage and ignores retired values")
@@ -278,7 +277,7 @@ struct CommentListQueryTests {
         #expect(CommentListQuery.filtered(items, statuses: [.open]).map(\.commentText) == ["o1"])
         #expect(CommentListQuery.filtered(items, statuses: [.deferred]).map(\.commentText) == ["d1", "d2"])
         #expect(CommentStatusFilter.selection(from: CommentStatusFilter.storageValue(of: [.deferred])) == [.deferred])
-        #expect(CommentListQuery.countsBySession(of: items, statuses: [.deferred], mode: .tasks)[items[0].sessionID] == 1)
+        #expect(CommentListQuery.sessionCounts(of: items)[items[0].sessionID]?.deferred == 1)
         items[0].status = .open
         #expect(CommentListQuery.unresolvedFirst(items).map(\.commentText) == ["d1", "o1", "p1", "d2", "r1"])
     }

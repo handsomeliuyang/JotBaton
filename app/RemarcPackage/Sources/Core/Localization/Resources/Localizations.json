@@ -891,6 +891,7 @@
   "{0} unresolved comments": "{0} 条未完成评论",
   "{0} unresolved tasks": "{0} 个未完成任务",
   "{0} uses a newer version of JotBaton. Changes from that Mac are not applied until this Mac is updated.": "{0} 使用了更新版本的 JotBaton。在更新这台 Mac 之前，不会应用来自那台 Mac 的修改。",
+  "{0} · To do {1} · On hold {2} · Snippets {3}": "{0} · 待办 {1} · 暂缓 {2} · 常用 {3}",
   "{0} · {1}": "{0} · {1}",
   "{0}, {1} comments": "{0}，{1} 条评论",
   "{0}: {1}": "{0}：{1}",

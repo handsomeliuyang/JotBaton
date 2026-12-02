@@ -208,24 +208,36 @@ public enum CommentListQuery {
         return counts
     }
 
-    /// Sidebar counts follow the active list mode across all sessions:
-    /// Snippets mode counts Snippets; Tasks mode counts retained non-snippet comments matching `statuses`.
-    public static func countsBySession(
-        of comments: [Comment],
-        statuses: Set<CommentStatusFilter>,
-        mode: CommentListMode = .tasks
-    ) -> [UUID: Int] {
-        let retained = comments.filter { !$0.isDeleted }
-        let scoped: [Comment]
-        switch mode {
-        case .snippets:
-            scoped = retained.filter { $0.status == .reusable }
-        case .tasks:
-            scoped = filtered(retained.filter { $0.status != .reusable }, statuses: statuses)
+    /// Per-session status bucket counts for retained (non-deleted) comments.
+    /// Resolved comments are excluded.
+    public struct SessionCounts: Equatable, Sendable {
+        public var active: Int
+        public var deferred: Int
+        public var snippets: Int
+
+        public init(active: Int = 0, deferred: Int = 0, snippets: Int = 0) {
+            self.active = active
+            self.deferred = deferred
+            self.snippets = snippets
         }
-        return scoped.reduce(into: [:]) { counts, comment in
-            counts[comment.sessionID, default: 0] += 1
+    }
+
+    /// Per-session counts across all non-deleted comments, independent of the active view mode.
+    public static func sessionCounts(of comments: [Comment]) -> [UUID: SessionCounts] {
+        var counts: [UUID: SessionCounts] = [:]
+        for comment in comments where !comment.isDeleted {
+            switch comment.status {
+            case .open, .inProgress:
+                counts[comment.sessionID, default: SessionCounts()].active += 1
+            case .deferred:
+                counts[comment.sessionID, default: SessionCounts()].deferred += 1
+            case .reusable:
+                counts[comment.sessionID, default: SessionCounts()].snippets += 1
+            case .resolved:
+                break
+            }
         }
+        return counts
     }
 
     /// Returns true when Snippets mode should yield back to Tasks because a new

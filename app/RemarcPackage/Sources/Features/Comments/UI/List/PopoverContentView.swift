@@ -145,7 +145,7 @@ struct PopoverContentView: View {
                 Color.clear
                     .frame(width: WorkspaceMetrics.sessionSidebarWidth)
                     .overlay {
-                        SessionSidebarView(statusFilters: statusFilters, mode: listMode) {
+                        SessionSidebarView {
                             if showingHistory { dismissHistory() }
                         }
                     }
