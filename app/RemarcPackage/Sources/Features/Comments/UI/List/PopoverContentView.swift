@@ -404,7 +404,8 @@ struct PopoverContentView: View {
                     title: completeAccessibilityLabel,
                     count: count > 0 ? count : nil,
                     isWorking: persistence.taskCompletionInFlight,
-                    tint: Color.remarcWarning(for: colorScheme)
+                    prominent: true,
+                    tint: Color.remarcWarningButtonFill(for: colorScheme)
                 ) {
                     let ids = Set(column.comments.map(\.id))
                     completeTasks(scope: .inProgress, commentIDs: ids)
@@ -789,6 +790,7 @@ struct PopoverContentView: View {
                     title: L10n.tr("Tasks"),
                     count: tasksCount,
                     isSelected: listMode == .tasks,
+                    selectedTint: Color.remarcPrimary(for: colorScheme),
                     isDisabled: modeSwitchDisabled,
                     isDropHighlighted: tasksDropHighlighted
                 ) {
@@ -809,6 +811,7 @@ struct PopoverContentView: View {
                     title: L10n.tr("On Hold · Snippets"),
                     count: secondaryCount,
                     isSelected: listMode == .snippets,
+                    selectedTint: CommentStatus.color(for: .deferred, colorScheme: colorScheme),
                     isDisabled: modeSwitchDisabled
                 ) {
                     withAnimation(.easeInOut(duration: 0.15)) {
@@ -889,10 +892,9 @@ struct PopoverContentView: View {
                 .disabled(sessionActionsDisabled)
             }
         } label: {
-            Image(systemName: "ellipsis")
+            ToolbarMenuLabel(icon: "ellipsis", colorScheme: colorScheme)
         }
-        .menuStyle(.button)
-        .buttonStyle(RemarcToolbarButtonStyle())
+        .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
         .help(L10n.tr("More"))
@@ -1324,6 +1326,7 @@ struct PopoverContentView: View {
         title: String,
         count: Int,
         isSelected: Bool,
+        selectedTint: Color,
         isDisabled: Bool,
         isDropHighlighted: Bool = false,
         action: @escaping () -> Void
@@ -1332,6 +1335,7 @@ struct PopoverContentView: View {
             title: title,
             count: count,
             isSelected: isSelected,
+            selectedTint: selectedTint,
             colorScheme: colorScheme,
             isDropHighlighted: isDropHighlighted,
             action: action
@@ -1568,6 +1572,7 @@ private struct BoardModeSwitchButton: View {
     let title: String
     let count: Int
     let isSelected: Bool
+    let selectedTint: Color
     let colorScheme: ColorScheme
     var isDropHighlighted: Bool = false
     let action: () -> Void
@@ -1578,7 +1583,6 @@ private struct BoardModeSwitchButton: View {
     private var effectiveHover: Bool { isEnabled && isHovered }
 
     var body: some View {
-        let brandFill = Color.remarcButtonBase(for: colorScheme)
         let primaryColor = Color.remarcPrimary(for: colorScheme)
 
         Button(action: action) {
@@ -1588,11 +1592,13 @@ private struct BoardModeSwitchButton: View {
                 Text("\(count)")
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.9) : Color.remarcIconRest(for: colorScheme))
+                    .foregroundStyle(isSelected
+                        ? selectedTint.opacity(0.75)
+                        : (isDropHighlighted ? primaryColor.opacity(0.8) : Color.primary.opacity(0.5)))
             }
             .foregroundStyle(isSelected
-                ? Color.white
-                : (isDropHighlighted ? primaryColor : Color.primary.opacity(0.75)))
+                ? selectedTint
+                : (isDropHighlighted ? primaryColor : Color.primary.opacity(0.7)))
             .lineLimit(1)
             .fixedSize()
             .padding(.horizontal, 9)
@@ -1600,10 +1606,11 @@ private struct BoardModeSwitchButton: View {
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(isSelected
-                        ? brandFill
+                        ? Color.remarcSegmentSelected(for: colorScheme)
                         : (isDropHighlighted
                             ? primaryColor.opacity(colorScheme == .dark ? 0.22 : 0.14)
                             : (effectiveHover ? Color.remarcNeutralFill(for: colorScheme) : Color.clear)))
+                    .shadow(color: isSelected ? Color.black.opacity(0.10) : .clear, radius: 2, x: 0, y: 1)
             )
             .overlay {
                 if isDropHighlighted {
@@ -1620,6 +1627,31 @@ private struct BoardModeSwitchButton: View {
         .animation(.easeInOut(duration: 0.15), value: isHovered)
         .animation(.easeInOut(duration: 0.15), value: isSelected)
         .animation(.easeInOut(duration: 0.15), value: isDropHighlighted)
+    }
+}
+
+// MARK: - Toolbar Menu Label
+
+/// Mirrors `RemarcToolbarButtonStyle` so a borderless `Menu` matches icon footer buttons.
+private struct ToolbarMenuLabel: View {
+    let icon: String
+    let colorScheme: ColorScheme
+    @State private var isHovered = false
+
+    var body: some View {
+        Image(systemName: icon)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(isHovered
+                ? Color.remarcPrimary(for: colorScheme)
+                : Color.remarcIconRest(for: colorScheme))
+            .frame(minWidth: 30, minHeight: 28, maxHeight: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.remarcToolbarButtonSurface(for: colorScheme, highlighted: isHovered))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .onHover { isHovered = $0 }
+            .animation(.easeInOut(duration: 0.15), value: isHovered)
     }
 }
 

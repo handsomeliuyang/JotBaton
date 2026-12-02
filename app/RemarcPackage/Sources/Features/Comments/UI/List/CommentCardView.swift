@@ -419,20 +419,23 @@ struct CommentCardView: View {
     private func cardActions(compact: Bool) -> some View {
         let buttonSize: CGFloat = compact ? 20 : 22
         let spacing: CGFloat = compact ? 2 : 4
+        let copyEmphasis: CardActionButton.Emphasis = compact ? .tinted : .neutral
+        let primaryEmphasis: CardActionButton.Emphasis = compact ? .softFill : .neutral
+        let dangerEmphasis: CardActionButton.Emphasis = compact ? .tinted : .neutral
         return HStack(spacing: spacing) {
             if comment.status != .reusable {
-                cardActionButton(icon: "doc.on.doc", tooltip: L10n.tr("Copy"), tint: Color.remarcPrimary(for: colorScheme), size: buttonSize) {
+                cardActionButton(icon: "doc.on.doc", tooltip: L10n.tr("Copy"), tint: Color.remarcPrimary(for: colorScheme), size: buttonSize, emphasis: copyEmphasis) {
                     copyComment()
                 }
                 if comment.status == .deferred {
-                    cardActionButton(icon: "arrow.uturn.backward", tooltip: L10n.tr("Move back to Open"), tint: Color.remarcPrimary(for: colorScheme), size: buttonSize) {
+                    cardActionButton(icon: "arrow.uturn.backward", tooltip: L10n.tr("Move back to Open"), tint: Color.remarcPrimary(for: colorScheme), size: buttonSize, emphasis: primaryEmphasis) {
                         persistence.setCommentStatus(comment.id, to: .open)
                         ToastManager.shared.show(L10n.tr("Moved to Open"))
                     }
                 } else {
                     cardActionButton(icon: "play.fill", tooltip: !comment.status.canStartDevelopment
                                      ? L10n.tr("Set to Open before starting this comment") : L10n.tr("Copy and Start"),
-                                     tint: Color.remarcPrimary(for: colorScheme), size: buttonSize) {
+                                     tint: Color.remarcPrimary(for: colorScheme), size: buttonSize, emphasis: primaryEmphasis) {
                         if ExportManager.shared.copyCommentAndStartDevelopment(comment) {
                             ToastManager.shared.show(comment.status != .open
                                                      ? L10n.tr("Copied to clipboard") : L10n.tr("Copied; set to In Progress"))
@@ -473,7 +476,7 @@ struct CommentCardView: View {
                 }
                 .overlay(DropdownAnchor(ref: webhookAnchorRef).allowsHitTesting(false))
             }
-            cardActionButton(icon: "trash", tooltip: L10n.tr("Delete"), tint: Color.remarcError(for: colorScheme), size: buttonSize) {
+            cardActionButton(icon: "trash", tooltip: L10n.tr("Delete"), tint: Color.remarcError(for: colorScheme), size: buttonSize, emphasis: dangerEmphasis) {
                 showDeleteConfirmation = true
             }
             .popover(isPresented: $showDeleteConfirmation, arrowEdge: .bottom) {
@@ -507,8 +510,8 @@ struct CommentCardView: View {
         SearchHighlight.attributed(text, terms: searchTerms, color: Color.remarcWarning(for: colorScheme).opacity(0.35))
     }
 
-    private func cardActionButton(icon: String, tooltip: String, tint: Color, size: CGFloat = 22, action: @escaping () -> Void) -> some View {
-        CardActionButton(icon: icon, tooltip: tooltip, tint: tint, size: size, action: action)
+    private func cardActionButton(icon: String, tooltip: String, tint: Color, size: CGFloat = 22, emphasis: CardActionButton.Emphasis = .neutral, action: @escaping () -> Void) -> some View {
+        CardActionButton(icon: icon, tooltip: tooltip, tint: tint, size: size, emphasis: emphasis, action: action)
     }
 
     // MARK: - Delete Confirmation
@@ -670,21 +673,56 @@ private struct SnippetCopyPill: View {
 // MARK: - Card Action Button
 
 struct CardActionButton: View {
+    enum Emphasis: Equatable, Sendable {
+        case neutral
+        case tinted
+        case softFill
+    }
+
     @ObservedObject private var localization = LocalizationManager.shared
     let icon: String
     let tooltip: String
     let tint: Color
     var size: CGFloat = 22
+    var emphasis: Emphasis = .neutral
     let action: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
+
+    private var foregroundColor: Color {
+        switch emphasis {
+        case .neutral:
+            return isHovered ? tint : .primary.opacity(0.45)
+        case .tinted, .softFill:
+            return tint
+        }
+    }
+
+    private var backgroundColor: Color {
+        switch emphasis {
+        case .neutral:
+            return .clear
+        case .tinted:
+            return isHovered ? tint.opacity(colorScheme == .dark ? 0.16 : 0.11) : .clear
+        case .softFill:
+            if isHovered {
+                return tint.opacity(colorScheme == .dark ? 0.28 : 0.20)
+            }
+            return tint.opacity(colorScheme == .dark ? 0.18 : 0.12)
+        }
+    }
 
     var body: some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 11))
-                .foregroundStyle(isHovered ? tint : .primary.opacity(0.45))
+                .foregroundStyle(foregroundColor)
                 .frame(width: size, height: size)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(backgroundColor)
+                )
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -693,6 +731,7 @@ struct CardActionButton: View {
         .onHover { hovering in
             isHovered = hovering
         }
+        .animation(.easeInOut(duration: 0.12), value: isHovered)
     }
 }
 

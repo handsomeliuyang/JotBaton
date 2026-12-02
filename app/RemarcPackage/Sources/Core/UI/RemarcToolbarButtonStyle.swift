@@ -72,7 +72,7 @@ private struct ToolbarButtonBody<Label: View>: View {
         if !isEnabled && !isWorking {
             return Color.remarcToolbarButtonSurface(for: colorScheme).opacity(0.45)
         }
-        if prominent { return Color.remarcButtonBase(for: colorScheme) }
+        if prominent { return tint ?? Color.remarcButtonBase(for: colorScheme) }
         if let tint {
             let opacity: Double
             if isEnabled && isPressed {

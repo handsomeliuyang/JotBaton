@@ -201,6 +201,13 @@ package extension Color {
             : Color(red: 0.894, green: 0.902, blue: 0.925)   // #E4E6EC
     }
 
+    /// Raised selected segment surface inside `remarcFilterTray`.
+    public static func remarcSegmentSelected(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color.white.opacity(0.14)
+            : Color.white
+    }
+
     /// Subtle column tray background for the two-column kanban board.
     public static func remarcBoardColumnSurface(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark
