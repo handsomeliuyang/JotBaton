@@ -294,7 +294,7 @@ struct PopoverContentView: View {
 
                 if !searchTerms.isEmpty {
                     cardList(model)
-                } else if model.scopeIsEmpty && !isSearching {
+                } else if model.scopeIsEmpty && listMode == .tasks && !isSearching {
                     emptyState
                 } else {
                     boardBody(columns: model.columns)
