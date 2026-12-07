@@ -1,15 +1,26 @@
+@testable import FeatureComments
 @testable import RemarcFeature
 import XCTest
 
 @MainActor
 final class QuickNoteDraftTests: XCTestCase {
-    func testRepeatedQuickNoteKeepsExistingDraftAndSession() {
+    func testCreationStatusesIncludeDeferredAndReusableAndExcludeResolved() {
+        let statuses = CommentStatus.creationCases
+        XCTAssertTrue(statuses.contains(.open))
+        XCTAssertTrue(statuses.contains(.inProgress))
+        XCTAssertTrue(statuses.contains(.deferred))
+        XCTAssertTrue(statuses.contains(.reusable))
+        XCTAssertFalse(statuses.contains(.resolved))
+    }
+
+    func testRepeatedQuickNoteKeepsExistingDraftSessionAndStatus() {
         let controller = FloatingEditorController()
         let sessionID = UUID()
         controller.isVisible = true
         controller.currentText = "Keep this draft"
         controller.currentAttachments = ["attachment.png"]
         controller.targetSessionID = sessionID
+        controller.targetStatus = .deferred
         let generation = controller.currentPresentationGeneration
 
         controller.showForQuickNote()
@@ -18,7 +29,11 @@ final class QuickNoteDraftTests: XCTestCase {
         XCTAssertEqual(controller.currentText, "Keep this draft")
         XCTAssertEqual(controller.currentAttachments, ["attachment.png"])
         XCTAssertEqual(controller.targetSessionID, sessionID)
+        XCTAssertEqual(controller.targetStatus, .deferred)
         XCTAssertEqual(controller.currentPresentationGeneration, generation)
+
+        controller.dismiss()
+        XCTAssertEqual(controller.targetStatus, .open)
     }
 
     func testQuickNoteDoesNotReplaceOpenCommentComposer() {

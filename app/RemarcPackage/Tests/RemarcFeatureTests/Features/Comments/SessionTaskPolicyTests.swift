@@ -211,4 +211,34 @@ struct SessionTaskPolicyTests {
         #expect(state.comments.prefix(3) == later.comments.prefix(3))
         #expect(!state.comments[3].isDeleted && state.comments[3].status == .inProgress)
     }
+
+    @Test("Open completion scope completes only matching live open comments and Undo restores them to Open")
+    func openCompletionScopeAndUndo() {
+        let session = Session(name: "Work"), other = Session(name: "Other")
+        var deletedOpen = task(session, status: .open)
+        deletedOpen.isDeleted = true
+        let openOne = task(session, status: .open)
+        let openTwo = task(session, status: .open)
+        let comments = [
+            openOne,
+            openTwo,
+            task(session, status: .inProgress),
+            task(session, status: .deferred),
+            task(session, status: .reusable),
+            task(session, status: .resolved),
+            task(other, status: .open),
+            deletedOpen,
+        ]
+        var state = AppState(sessions: [session, other], comments: comments, activeSessionID: session.id)
+        let receipt = CommentCompletionPolicy.complete(
+            &state, in: session.id, scope: .open, commentIDs: [openOne.id], now: now)
+        #expect(receipt.count == 1)
+        #expect(receipt.commentIDs == [openOne.id])
+        #expect(state.comments[0].status == .resolved && state.comments[0].resolvedAt == now)
+        #expect(state.comments.dropFirst().elementsEqual(comments.dropFirst()))
+
+        #expect(CommentCompletionPolicy.undo(receipt, in: &state, now: now.addingTimeInterval(1)) == [openOne.id])
+        #expect(state.comments[0].status == .open && state.comments[0].resolvedAt == nil)
+        #expect(CommentCompletionPolicy.undo(receipt, in: &state, now: now.addingTimeInterval(2)).isEmpty)
+    }
 }

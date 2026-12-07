@@ -48,6 +48,7 @@ struct PopoverContentView: View {
     @State private var keyboardScrollTarget: UUID?
     @StateObject private var cardDragState = BoardCardDragState()
     @State private var isTasksTabDropTargeted = false
+    @State private var completingColumn: BoardColumnKind?
     @FocusState private var isSearchFieldFocused: Bool
 
     /// Reopening the panel within this window resumes the previous search.
@@ -360,9 +361,15 @@ struct PopoverContentView: View {
         switch column.kind {
         case .open:
             let count = column.comments.count
+            let isCompletingOpen = persistence.taskCompletionInFlight && completingColumn == .open
             let startAccessibilityLabel = count > 0
                 ? L10n.tr("Copy and Start (\(count) open)")
                 : L10n.tr("Copy and Start")
+            let completeAccessibilityLabel = isCompletingOpen
+                ? L10n.tr("Updating tasks...")
+                : (count > 0
+                   ? L10n.tr("Copy and Complete (\(count) open)")
+                   : L10n.tr("Copy and Complete"))
             HStack(spacing: 4) {
                 columnActionButton(icon: "doc.on.doc", title: L10n.tr("Copy this column")) {
                     copyAll(comments: chronologicalComments(for: column))
@@ -370,6 +377,20 @@ struct PopoverContentView: View {
                 .help(L10n.tr("Copy this column"))
                 .disabled(disabled)
                 .accessibilityIdentifier("remarc.column.open.copy")
+
+                columnActionButton(
+                    icon: "checkmark.circle",
+                    title: completeAccessibilityLabel,
+                    isWorking: isCompletingOpen,
+                    tint: Color.remarcSuccess(for: colorScheme)
+                ) {
+                    copyAllAndComplete(comments: chronologicalComments(for: column))
+                }
+                .help(isCompletingOpen
+                      ? L10n.tr("Updating tasks...")
+                      : L10n.tr("Copy Open comments and mark them completed"))
+                .disabled(disabled)
+                .accessibilityIdentifier("remarc.column.open.complete")
 
                 columnActionButton(
                     icon: "play.fill",
@@ -386,7 +407,8 @@ struct PopoverContentView: View {
 
         case .inProgress:
             let count = column.comments.count
-            let completeAccessibilityLabel = persistence.taskCompletionInFlight
+            let isCompletingInProgress = persistence.taskCompletionInFlight && completingColumn == .inProgress
+            let completeAccessibilityLabel = isCompletingInProgress
                 ? L10n.tr("Updating tasks...")
                 : (count > 0
                    ? L10n.tr("Complete visible in-progress tasks (\(count))")
@@ -403,14 +425,14 @@ struct PopoverContentView: View {
                     icon: "checkmark.circle",
                     title: completeAccessibilityLabel,
                     count: count > 0 ? count : nil,
-                    isWorking: persistence.taskCompletionInFlight,
+                    isWorking: isCompletingInProgress,
                     prominent: true,
                     tint: Color.remarcWarningButtonFill(for: colorScheme)
                 ) {
                     let ids = Set(column.comments.map(\.id))
-                    completeTasks(scope: .inProgress, commentIDs: ids)
+                    completeTasks(scope: .inProgress, commentIDs: ids, column: .inProgress)
                 }
-                .help(persistence.taskCompletionInFlight
+                .help(isCompletingInProgress
                       ? L10n.tr("Updating tasks...")
                       : L10n.tr("Complete visible in-progress tasks (\(count))"))
                 .disabled(disabled)
@@ -1100,10 +1122,12 @@ struct PopoverContentView: View {
         .padding(12)
     }
 
-    private func completeTasks(scope: CommentCompletionScope, commentIDs: Set<UUID>? = nil) {
+    private func completeTasks(scope: CommentCompletionScope, commentIDs: Set<UUID>? = nil, column: BoardColumnKind? = nil) {
         guard !persistence.taskCompletionInFlight,
               let sessionID = persistence.appState.activeSessionID else { return }
+        completingColumn = column
         Task { @MainActor in
+            defer { completingColumn = nil }
             await performCompletion(in: sessionID, scope: scope, commentIDs: commentIDs)
         }
     }
@@ -1175,6 +1199,47 @@ struct PopoverContentView: View {
         ToastManager.shared.show(hasPendingComments
             ? L10n.tr("Copied \(receipt.count) comment\(receipt.count == 1 ? "" : "s"); pending comments set to In Progress")
             : L10n.tr("Copied \(receipt.count) comment\(receipt.count == 1 ? "" : "s")"))
+    }
+
+    private func copyAllAndComplete(comments: [Comment]) {
+        guard !persistence.taskCompletionInFlight,
+              let session = persistence.activeSession else { return }
+        completingColumn = .open
+        Task { @MainActor in
+            defer { completingColumn = nil }
+            switch await ExportManager.shared.copySessionAndComplete(session, comments: comments) {
+            case .nothingToCopy:
+                ToastManager.shared.show(L10n.tr("No open comments"))
+            case .copyFailed:
+                ToastManager.shared.show(L10n.tr("Copy failed; status unchanged"))
+            case .completionFailed(_, let error):
+                resetPostExportAction()
+                ToastManager.shared.show(error.userMessage)
+            case .completed(let copiedCount, let receipt):
+                resetPostExportAction()
+                guard receipt.count > 0 else {
+                    ToastManager.shared.show(L10n.tr("Copied \(copiedCount) comment\(copiedCount == 1 ? "" : "s")"))
+                    return
+                }
+                ToastManager.shared.show(
+                    L10n.tr("Copied \(receipt.count) comment\(receipt.count == 1 ? "" : "s"); marked completed"),
+                    undo: {
+                        Task { @MainActor in
+                            switch await persistence.undoCompletion(receipt) {
+                            case .failure(let error): ToastManager.shared.show(error.userMessage)
+                            case .success(let count):
+                                if count == 0 {
+                                    ToastManager.shared.show(L10n.tr("Tasks or their session changed; nothing was undone"))
+                                } else {
+                                    ToastManager.shared.show(L10n.tr("Undid completion for \(count) task\(count == 1 ? "" : "s")"))
+                                }
+                            }
+                        }
+                    },
+                    duration: 5
+                )
+            }
+        }
     }
 
     private func resetPostExportAction() {

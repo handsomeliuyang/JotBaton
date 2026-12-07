@@ -424,6 +424,45 @@ struct CommentCardView: View {
         }
     }
 
+    private func copyAndCompleteComment() {
+        guard !persistence.taskCompletionInFlight else { return }
+        let target = comment
+        let store = persistence
+        Task { @MainActor in
+            switch await ExportManager.shared.copyCommentAndComplete(target) {
+            case .nothingToCopy:
+                return
+            case .copyFailed:
+                ToastManager.shared.show(L10n.tr("Copy failed; status unchanged"))
+            case .completionFailed(_, let error):
+                ToastManager.shared.show(error.userMessage)
+            case .completed(_, let receipt):
+                guard receipt.count > 0 else {
+                    ToastManager.shared.show(L10n.tr("Copied to clipboard"))
+                    return
+                }
+                ToastManager.shared.show(
+                    L10n.tr("Copied; marked completed"),
+                    undo: {
+                        Task { @MainActor in
+                            switch await store.undoCompletion(receipt) {
+                            case .failure(let error):
+                                ToastManager.shared.show(error.userMessage)
+                            case .success(let count):
+                                if count == 0 {
+                                    ToastManager.shared.show(L10n.tr("Tasks or their session changed; nothing was undone"))
+                                } else {
+                                    ToastManager.shared.show(L10n.tr("Undid completion for \(count) task\(count == 1 ? "" : "s")"))
+                                }
+                            }
+                        }
+                    },
+                    duration: 5
+                )
+            }
+        }
+    }
+
     private func completeComment() {
         guard !persistence.taskCompletionInFlight else { return }
         let sessionID = comment.sessionID
@@ -474,6 +513,20 @@ struct CommentCardView: View {
                 }
                 switch comment.status {
                 case .open:
+                    cardActionButton(
+                        icon: "checkmark.circle",
+                        tooltip: persistence.taskCompletionInFlight
+                            ? L10n.tr("Updating tasks...")
+                            : L10n.tr("Copy and Complete"),
+                        tint: Color.remarcSuccess(for: colorScheme),
+                        size: buttonSize,
+                        emphasis: .softFill
+                    ) {
+                        copyAndCompleteComment()
+                    }
+                    .disabled(persistence.taskCompletionInFlight)
+                    .opacity(persistence.taskCompletionInFlight ? 0.45 : 1)
+
                     cardActionButton(
                         icon: "play.fill",
                         tooltip: L10n.tr("Copy and Start"),

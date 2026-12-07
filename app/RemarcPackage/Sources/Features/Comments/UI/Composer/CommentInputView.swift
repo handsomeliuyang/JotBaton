@@ -65,9 +65,15 @@ struct CommentInputView: View {
             if isTextScrollable { Divider() }
 
             // Footer
-            HStack(alignment: .center) {
+            HStack(alignment: .center, spacing: 6) {
                 SessionPickerPill(
                     selectedSessionID: $controller.targetSessionID,
+                    mode: .create,
+                    comment: nil
+                )
+
+                StatusPickerPill(
+                    selectedStatus: $controller.targetStatus,
                     mode: .create,
                     comment: nil
                 )
@@ -78,14 +84,16 @@ struct CommentInputView: View {
                         .foregroundStyle(.primary.opacity(isAttachHovered ? 0.6 : 0.3))
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
                 .onHover { hovering in isAttachHovered = hovering }
                 .animation(.easeInOut(duration: 0.15), value: isAttachHovered)
                 .help(L10n.tr("Attach image"))
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 // Save button
                 saveButton
+                    .fixedSize()
 
             }
             .padding(.horizontal, 20)

@@ -26,6 +26,7 @@ public final class FloatingEditorController: ObservableObject {
     @Published public var currentText: String = ""
     @Published public var currentAttachments: [String] = []
     @Published public var targetSessionID: UUID?
+    @Published public var targetStatus: CommentStatus = .open
     @Published public private(set) var saveFeedbackTrigger: Int = 0
     @Published public private(set) var validationFeedbackTrigger: Int = 0
     @Published public private(set) var editorWidth: CGFloat = WorkspaceMetrics.editorDefaultWidth
@@ -69,6 +70,7 @@ public final class FloatingEditorController: ObservableObject {
             initialAttachments: comment.attachments,
             commentType: comment.type,
             targetSessionID: comment.sessionID,
+            targetStatus: comment.status,
             successMessage: L10n.tr("Comment updated"),
             onSave: { newText, newAttachments in
                 AppServices.shared.comments.updateComment(
@@ -99,6 +101,7 @@ public final class FloatingEditorController: ObservableObject {
             initialAttachments: [],
             commentType: .quickNote,
             targetSessionID: AppServices.shared.comments.appState.activeSessionID,
+            targetStatus: .open,
             successMessage: L10n.tr("Quick note saved"),
             onSave: { text, attachments in
                 AppServices.shared.comments.createComment(
@@ -107,7 +110,8 @@ public final class FloatingEditorController: ObservableObject {
                     source: "Quick Note",
                     appBundleID: nil,
                     attachments: attachments,
-                    targetSessionID: self.targetSessionID
+                    targetSessionID: self.targetSessionID,
+                    status: self.targetStatus
                 ) != nil
             }
         )
@@ -203,6 +207,7 @@ public final class FloatingEditorController: ObservableObject {
         currentAttachments = []
         initialAttachments = []
         targetSessionID = nil
+        targetStatus = .open
         saveFeedbackTrigger = 0
         validationFeedbackTrigger = 0
         suppressClickOutside = false
@@ -252,6 +257,7 @@ public final class FloatingEditorController: ObservableObject {
         initialAttachments: [String],
         commentType: CommentType,
         targetSessionID: UUID?,
+        targetStatus: CommentStatus = .open,
         successMessage: String,
         onSave: @escaping (String, [String]) -> Bool
     ) {
@@ -269,6 +275,7 @@ public final class FloatingEditorController: ObservableObject {
         self.currentSaveAction = onSave
         self.currentSuccessMessage = successMessage
         self.targetSessionID = targetSessionID
+        self.targetStatus = targetStatus
         self.saveFeedbackTrigger = 0
         self.validationFeedbackTrigger = 0
 

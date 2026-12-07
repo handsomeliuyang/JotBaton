@@ -239,6 +239,117 @@ struct RequirementCopyTests {
         }, startDevelopment: { _ in Issue.record("Ongoing work must remain unchanged") })
         #expect(receipt?.count == 1)
     }
+
+    @Test("Bulk copy and complete copies open comments as Open and completes only after clipboard success")
+    func sessionCopyAndComplete() async {
+        let session = Session(name: "Current")
+        let other = Session(name: "Other")
+        let openOne = FeatureComments.Comment(type: .quickNote, commentText: "一次性意见 1", source: "test", appBundleID: nil, sessionID: session.id, status: .open)
+        let openTwo = FeatureComments.Comment(type: .quickNote, commentText: "一次性意见 2", source: "test", appBundleID: nil, sessionID: session.id, status: .open)
+        let inProgress = FeatureComments.Comment(type: .quickNote, commentText: "进行中", source: "test", appBundleID: nil, sessionID: session.id, status: .inProgress)
+        let deferred = FeatureComments.Comment(type: .quickNote, commentText: "暂缓", source: "test", appBundleID: nil, sessionID: session.id, status: .deferred)
+        let snippet = FeatureComments.Comment(type: .quickNote, commentText: "常用", source: "test", appBundleID: nil, sessionID: session.id, status: .reusable)
+        let resolved = FeatureComments.Comment(type: .quickNote, commentText: "已完成", source: "test", appBundleID: nil, sessionID: session.id, status: .resolved)
+        let foreign = FeatureComments.Comment(type: .quickNote, commentText: "别处", source: "test", appBundleID: nil, sessionID: other.id, status: .open)
+        let comments = [openOne, openTwo, inProgress, deferred, snippet, resolved, foreign]
+
+        var completedSessionID: UUID?
+        var completedIDs: Set<UUID> = []
+        let outcome = await ExportManager.shared.copySessionAndComplete(session, comments: comments, copy: { snapshot in
+            #expect(snapshot.map(\.id) == [openOne.id, openTwo.id])
+            #expect(snapshot.allSatisfy { $0.status == .open })
+            return ExportReceipt(sessionID: session.id, comments: snapshot)
+        }, complete: { sessionID, ids in
+            completedSessionID = sessionID
+            completedIDs = ids
+            var state = AppState(sessions: [session], comments: [openOne, openTwo], activeSessionID: session.id)
+            let receipt = CommentCompletionPolicy.complete(&state, in: sessionID, scope: .open, commentIDs: ids, now: Date())
+            return .success(receipt)
+        })
+
+        guard case .completed(let copiedCount, let receipt) = outcome else {
+            Issue.record("Expected completed outcome")
+            return
+        }
+        #expect(copiedCount == 2)
+        #expect(receipt.count == 2)
+        #expect(completedSessionID == session.id)
+        #expect(completedIDs == Set([openOne.id, openTwo.id]))
+    }
+
+    @Test("Bulk copy and complete never changes status on clipboard failure or when no open comments exist")
+    func sessionCopyAndCompleteGuards() async {
+        let session = Session(name: "Current")
+        let openItem = FeatureComments.Comment(type: .quickNote, commentText: "待处理", source: "test", appBundleID: nil, sessionID: session.id, status: .open)
+        let inProgressItem = FeatureComments.Comment(type: .quickNote, commentText: "进行中", source: "test", appBundleID: nil, sessionID: session.id, status: .inProgress)
+
+        let failed = await ExportManager.shared.copySessionAndComplete(session, comments: [openItem], copy: { _ in
+            nil
+        }, complete: { _, _ in
+            Issue.record("Failed copy must not complete comments")
+            return .failure(.lockTimeout)
+        })
+        guard case .copyFailed = failed else {
+            Issue.record("Expected copyFailed")
+            return
+        }
+
+        let empty = await ExportManager.shared.copySessionAndComplete(session, comments: [inProgressItem], copy: { _ in
+            Issue.record("No open comments should not overwrite clipboard")
+            return nil
+        }, complete: { _, _ in
+            Issue.record("No open comments should not complete anything")
+            return .failure(.lockTimeout)
+        })
+        guard case .nothingToCopy = empty else {
+            Issue.record("Expected nothingToCopy")
+            return
+        }
+    }
+
+    @Test("Single-card copy and complete respects clipboard failure and status eligibility")
+    func singleCommentCopyAndComplete() async {
+        let session = Session(name: "Current")
+        let openItem = FeatureComments.Comment(type: .quickNote, commentText: "单条", source: "test", appBundleID: nil, sessionID: session.id, status: .open)
+        let inProgressItem = FeatureComments.Comment(type: .quickNote, commentText: "进行中", source: "test", appBundleID: nil, sessionID: session.id, status: .inProgress)
+
+        let ok = await ExportManager.shared.copyCommentAndComplete(openItem, copy: { snapshot in
+            #expect(snapshot == openItem)
+            return true
+        }, complete: { sessionID, ids in
+            #expect(sessionID == session.id && ids == [openItem.id])
+            var state = AppState(sessions: [session], comments: [openItem], activeSessionID: session.id)
+            return .success(CommentCompletionPolicy.complete(&state, in: sessionID, scope: .open, commentIDs: ids, now: Date()))
+        })
+        guard case .completed(let count, let receipt) = ok else {
+            Issue.record("Expected completed outcome")
+            return
+        }
+        #expect(count == 1 && receipt.count == 1)
+
+        let copyFailed = await ExportManager.shared.copyCommentAndComplete(openItem, copy: { _ in
+            false
+        }, complete: { _, _ in
+            Issue.record("Failed copy must not complete")
+            return .failure(.lockTimeout)
+        })
+        guard case .copyFailed = copyFailed else {
+            Issue.record("Expected copyFailed")
+            return
+        }
+
+        let skipped = await ExportManager.shared.copyCommentAndComplete(inProgressItem, copy: { _ in
+            Issue.record("Non-open comment must not copy via copyCommentAndComplete")
+            return false
+        }, complete: { _, _ in
+            Issue.record("Non-open comment must not complete")
+            return .failure(.lockTimeout)
+        })
+        guard case .nothingToCopy = skipped else {
+            Issue.record("Expected nothingToCopy")
+            return
+        }
+    }
 }
 
 @MainActor

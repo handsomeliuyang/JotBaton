@@ -31,7 +31,8 @@ extension CommentStore {
         webContext: WebContext? = nil,
         regionElements: [WebContext]? = nil,
         targetSessionID: UUID? = nil,
-        customTitle: String? = nil
+        customTitle: String? = nil,
+        status: CommentStatus = .open
     ) async -> Result<Comment, PersistenceError> {
 
         guard CommentSavePolicy.allowsSave(
@@ -68,12 +69,17 @@ extension CommentStore {
             debugLog("CommentStore: Auto-created session '\(session.name)' for durable create")
         }
 
+        let now = Date()
         let comment = Comment(
             type: type,
             commentText: Comment.normalizedCommentText(commentText),
             source: source,
             appBundleID: appBundleID,
+            createdAt: now,
+            updatedAt: now,
             sessionID: sessionID,
+            status: status,
+            resolvedAt: status == .resolved ? now : nil,
             attachments: attachments,
             webContext: webContext,
             regionElements: regionElements,

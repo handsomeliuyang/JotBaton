@@ -9,6 +9,11 @@ public enum CommentStatus: String, Codable, Sendable, CaseIterable {
     case deferred
     case resolved
 
+    /// Statuses available when creating a new comment (excludes Resolved).
+    public static var creationCases: [CommentStatus] {
+        allCases.filter { $0 != .resolved }
+    }
+
     /// Single-card start eligibility; Snippets keep their status and timestamps.
     public var canStartDevelopment: Bool {
         self == .open || self == .reusable || self == .inProgress

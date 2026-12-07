@@ -68,6 +68,7 @@ struct StatusDotView: View {
             below: screenFrame,
             width: 130,
             colorScheme: cs,
+            anchorWindowLevel: anchorRef.windowLevel(),
             onDismiss: { isOpen = false }
         ) {
             StatusDropdownPanel(
@@ -83,15 +84,28 @@ struct StatusDotView: View {
 
 // MARK: - Dropdown Panel
 
-private struct StatusDropdownPanel: View {
+struct StatusDropdownPanel: View {
     @ObservedObject private var localization = LocalizationManager.shared
+    let statuses: [CommentStatus]
     let currentStatus: CommentStatus
     let colorScheme: ColorScheme
     let onSelect: (CommentStatus) -> Void
 
+    init(
+        statuses: [CommentStatus] = CommentStatus.allCases,
+        currentStatus: CommentStatus,
+        colorScheme: ColorScheme,
+        onSelect: @escaping (CommentStatus) -> Void
+    ) {
+        self.statuses = statuses
+        self.currentStatus = currentStatus
+        self.colorScheme = colorScheme
+        self.onSelect = onSelect
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            ForEach(CommentStatus.allCases, id: \.self) { status in
+            ForEach(statuses, id: \.self) { status in
                 StatusOptionRow(
                     status: status,
                     isSelected: status == currentStatus,

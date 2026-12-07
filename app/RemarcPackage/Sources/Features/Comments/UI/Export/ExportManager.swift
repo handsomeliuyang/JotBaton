@@ -738,6 +738,72 @@ public final class ExportManager {
         return true
     }
 
+    /// Outcome of a "Copy and Complete" operation so callers can report clipboard
+    /// failure, partial success, or completion with Undo without losing context.
+    public enum CopyAndCompleteOutcome: Sendable {
+        case nothingToCopy
+        case copyFailed
+        case completionFailed(copiedCount: Int, error: PersistenceError)
+        case completed(copiedCount: Int, receipt: CommentCompletionReceipt)
+    }
+
+    public func copySessionAndComplete(_ session: Session, comments: [Comment]) async -> CopyAndCompleteOutcome {
+        await copySessionAndComplete(
+            session,
+            comments: comments,
+            copy: { self.copySessionToClipboard(session, comments: $0, format: .markdown) },
+            complete: { sessionID, ids in
+                await AppServices.shared.comments.completeComments(in: sessionID, scope: .open, commentIDs: ids)
+            }
+        )
+    }
+
+    public func copyCommentAndComplete(_ comment: Comment) async -> CopyAndCompleteOutcome {
+        await copyCommentAndComplete(
+            comment,
+            copy: { self.copyCommentToClipboard($0) != nil },
+            complete: { sessionID, ids in
+                await AppServices.shared.comments.completeComments(in: sessionID, scope: .open, commentIDs: ids)
+            }
+        )
+    }
+
+    /// Copy open comments as-is (preserving Open status for the AI prompt), then
+    /// mark them completed only after the clipboard write succeeds.
+    func copySessionAndComplete(
+        _ session: Session,
+        comments: [Comment],
+        copy: ([Comment]) -> ExportReceipt?,
+        complete: @MainActor (UUID, Set<UUID>) async -> Result<CommentCompletionReceipt, PersistenceError>
+    ) async -> CopyAndCompleteOutcome {
+        let openComments = exportSnapshot(for: session, comments: comments).filter { $0.status == .open }
+        guard !openComments.isEmpty else { return .nothingToCopy }
+        guard let exportReceipt = copy(openComments) else { return .copyFailed }
+        let openIDs = Set(openComments.map(\.id))
+        switch await complete(session.id, openIDs) {
+        case .failure(let error):
+            return .completionFailed(copiedCount: exportReceipt.count, error: error)
+        case .success(let receipt):
+            return .completed(copiedCount: exportReceipt.count, receipt: receipt)
+        }
+    }
+
+    /// Copy a single open comment, then mark it completed only after clipboard success.
+    func copyCommentAndComplete(
+        _ comment: Comment,
+        copy: (Comment) -> Bool,
+        complete: @MainActor (UUID, Set<UUID>) async -> Result<CommentCompletionReceipt, PersistenceError>
+    ) async -> CopyAndCompleteOutcome {
+        guard !comment.isDeleted, comment.status == .open else { return .nothingToCopy }
+        guard copy(comment) else { return .copyFailed }
+        switch await complete(comment.sessionID, [comment.id]) {
+        case .failure(let error):
+            return .completionFailed(copiedCount: 1, error: error)
+        case .success(let receipt):
+            return .completed(copiedCount: 1, receipt: receipt)
+        }
+    }
+
     // MARK: - File Save
 
     public func saveSessionToFile(

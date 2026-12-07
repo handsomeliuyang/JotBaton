@@ -35,7 +35,7 @@ extension CommentStore {
     }
 
     @discardableResult
-    public func createComment(type: CommentType, commentText: String, source: String, appBundleID: String?, attachments: [String] = [], webContext: WebContext? = nil, regionElements: [WebContext]? = nil, targetSessionID: UUID? = nil, customTitle: String? = nil) -> Comment? {
+    public func createComment(type: CommentType, commentText: String, source: String, appBundleID: String?, attachments: [String] = [], webContext: WebContext? = nil, regionElements: [WebContext]? = nil, targetSessionID: UUID? = nil, customTitle: String? = nil, status: CommentStatus = .open) -> Comment? {
         guard CommentSavePolicy.allowsSave(
             type: type,
             commentText: commentText,
@@ -61,12 +61,17 @@ extension CommentStore {
             return nil
         }
 
+        let now = Date()
         let comment = Comment(
             type: type,
             commentText: normalizedCommentText,
             source: source,
             appBundleID: appBundleID,
+            createdAt: now,
+            updatedAt: now,
             sessionID: sessionID,
+            status: status,
+            resolvedAt: status == .resolved ? now : nil,
             attachments: attachments,
             webContext: webContext,
             regionElements: regionElements,

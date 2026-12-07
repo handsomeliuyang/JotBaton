@@ -34,6 +34,7 @@ public final class CommentInputController: NSObject, ObservableObject {
     @Published public var currentText: String = ""
     @Published public var currentAttachments: [String] = []
     @Published public var targetSessionID: UUID?
+    @Published public var targetStatus: CommentStatus = .open
     @Published public private(set) var saveFeedbackTrigger: Int = 0
     @Published public private(set) var validationFeedbackTrigger: Int = 0
     private var panel: NSPanel?
@@ -151,6 +152,7 @@ public final class CommentInputController: NSObject, ObservableObject {
         pendingElementWebContext = elementWebContext
         pendingExternalPageContext = nil
         self.targetSessionID = targetSessionID
+        self.targetStatus = .open
         currentText = ""
         currentAttachments = []
         saveFeedbackTrigger = 0
@@ -178,6 +180,7 @@ public final class CommentInputController: NSObject, ObservableObject {
         currentText = ""
         currentAttachments = []
         targetSessionID = nil
+        targetStatus = .open
         arrowEdge = nil
         screenshotSelectionRect = nil
         screenshotSourceBundleID = nil
@@ -492,6 +495,7 @@ public final class CommentInputController: NSObject, ObservableObject {
 
         let normalizedText = Comment.normalizedCommentText(text)
         let savedTargetSessionID = targetSessionID
+        let savedTargetStatus = targetStatus
 
         if isScreenshotMode {
             // Re-entrant save or dismissal is refused outright. The
@@ -506,6 +510,7 @@ public final class CommentInputController: NSObject, ObservableObject {
                 attachments: attachments,
                 sourceBundleID: screenshotSourceBundleID,
                 targetSessionID: savedTargetSessionID,
+                targetStatus: savedTargetStatus,
                 captureRect: screenshotSelectionRect,
                 anchorRect: panelAnchorRect,
                 panelFrame: panel?.frame,
@@ -561,7 +566,8 @@ public final class CommentInputController: NSObject, ObservableObject {
             attachments: attachments,
             webContext: webContext,
             regionElements: regionElements,
-            targetSessionID: savedTargetSessionID
+            targetSessionID: savedTargetSessionID,
+            status: savedTargetStatus
         )
 
         guard let comment else {
@@ -746,6 +752,7 @@ public final class CommentInputController: NSObject, ObservableObject {
         let attachments: [String]
         let sourceBundleID: String?
         let targetSessionID: UUID?
+        let targetStatus: CommentStatus
         /// The TRUE capture rect.
         let captureRect: CGRect?
         /// What the fly animation starts from: the magnified rect when magnified.
@@ -802,7 +809,8 @@ public final class CommentInputController: NSObject, ObservableObject {
             attachments: draft.attachments,
             webContext: webContext,
             regionElements: regionElements,
-            targetSessionID: draft.targetSessionID
+            targetSessionID: draft.targetSessionID,
+            status: draft.targetStatus
         )
 
         captureTransaction = .concluding

@@ -17,6 +17,7 @@ struct CommentEditorView: View {
     @State private var isSaveHovered = false
     @State private var isAttachHovered = false
     @State private var editorSessionID: UUID?
+    @State private var editorStatus: CommentStatus = .open
 
     let screenshotImagePath: String?
     let referenceText: String?
@@ -171,9 +172,15 @@ struct CommentEditorView: View {
             .clipped()
 
             // Footer
-            HStack {
+            HStack(spacing: 6) {
                 SessionPickerPill(
                     selectedSessionID: $editorSessionID,
+                    mode: comment != nil ? .edit : .create,
+                    comment: comment
+                )
+
+                StatusPickerPill(
+                    selectedStatus: $editorStatus,
                     mode: comment != nil ? .edit : .create,
                     comment: comment
                 )
@@ -184,11 +191,12 @@ struct CommentEditorView: View {
                         .foregroundStyle(.primary.opacity(isAttachHovered ? 0.6 : 0.3))
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
                 .onHover { hovering in isAttachHovered = hovering }
                 .animation(.easeInOut(duration: 0.15), value: isAttachHovered)
                 .help(L10n.tr("Attach image"))
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 Button(action: { onSave(commentText, attachments) }) {
                     HStack(spacing: 6) {
@@ -211,6 +219,7 @@ struct CommentEditorView: View {
                     .opacity(isSaveHovered ? 1.0 : 0.85)
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
                 .onHover { hovering in isSaveHovered = hovering }
                 .animation(.easeInOut(duration: 0.15), value: isSaveHovered)
                 .modifier(SaveButtonFeedbackModifier(trigger: floatingController.saveFeedbackTrigger))
@@ -224,11 +233,20 @@ struct CommentEditorView: View {
             guard floatingController.isCurrentPresentation(presentationGeneration) else { return }
             isFocused = true
             editorSessionID = comment?.sessionID ?? FloatingEditorController.shared.targetSessionID
+            editorStatus = comment.flatMap { existing in
+                AppServices.shared.comments.appState.comments.first(where: { $0.id == existing.id })?.status ?? existing.status
+            } ?? FloatingEditorController.shared.targetStatus
         }
         .onRemarcChange(of: editorSessionID) { newValue in
             guard floatingController.isCurrentPresentation(presentationGeneration) else { return }
             if comment == nil {
                 FloatingEditorController.shared.targetSessionID = newValue
+            }
+        }
+        .onRemarcChange(of: editorStatus) { newValue in
+            guard floatingController.isCurrentPresentation(presentationGeneration) else { return }
+            if comment == nil {
+                FloatingEditorController.shared.targetStatus = newValue
             }
         }
         .onRemarcChange(of: commentText) { newValue in
