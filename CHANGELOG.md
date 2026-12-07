@@ -2,6 +2,17 @@
 
 Notable changes to Remarc. The [GitHub Releases page](https://github.com/handsomeliuyang/Remarc/releases) is the authoritative list going forward.
 
+## 1.2.52 - 2026-12-07
+
+### 新增
+
+- 待处理列头及单卡新增「复制并完成」按钮，复制后可直接标记完成并支持 5 秒撤销 ([8637d51](https://github.com/handsomeliuyang/JotBaton/commit/8637d514aa05231a20b52ab4e8106338da498025))
+- 速记、截图、划词、网页元素及编辑评论弹窗新增状态选择器，新建时可直接指定待处理、常用、进行中或暂缓状态 ([8637d51](https://github.com/handsomeliuyang/JotBaton/commit/8637d514aa05231a20b52ab4e8106338da498025))
+
+[完整变更](https://github.com/handsomeliuyang/JotBaton/compare/v1.2.51...v1.2.52)
+
+<!-- remarc-release: {"base_tag": "v1.2.51", "build": "71", "source_sha": "8637d514aa05231a20b52ab4e8106338da498025"} -->
+
 ## 1.2.51 - 2026-12-07
 
 ### 修复
