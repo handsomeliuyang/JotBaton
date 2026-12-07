@@ -7,11 +7,25 @@ import ApplicationServices
 /// Method 1: Standard AX `kAXSelectedTextAttribute`
 /// Method 2: WebKit text markers (`AXSelectedTextMarkerRange`)
 /// Method 3: Passive pasteboard read for copy-on-select terminal renderers
-/// Method 4: Clipboard fallback (simulate Cmd+C, read, restore)
+/// Method 4: On-demand clipboard fallback (hotkey / URL only: wait for modifiers,
+///           simulate Cmd+C or press Edit->Copy, read, restore)
 @MainActor
 public final class TextReader {
+    enum ModifierReleaseOutcome: Equatable, Sendable {
+        case released
+        case timedOut
+        case interrupted
+    }
+
     /// Distinguishes our own selection probe from a user/other app's Copy event.
     static let syntheticCopyEventTag: Int64 = 0x52454D415243
+    static let interferingCopyModifiers: CGEventFlags = [
+        .maskCommand,
+        .maskShift,
+        .maskAlternate,
+        .maskControl,
+        .maskSecondaryFn,
+    ]
     public static let shared = TextReader()
 
     // Bundle IDs that need AX activation (Electron/Chromium apps)
@@ -23,32 +37,6 @@ public final class TextReader {
         "com.brave.Browser",
         "com.operasoftware.Opera",
         "com.electron.",
-    ]
-
-    // Bundle IDs of GPU-rendered apps with no AX tree — only clipboard fallback works
-    private static let gpuRenderedApps: Set<String> = [
-        // GPU-rendered terminals
-        "dev.warp.Warp-Stable",
-        "dev.warp.Warp",
-        "org.alacritty",
-        "net.kovidgoyal.kitty",
-        "com.github.wez.wezterm",
-        "com.mitchellh.ghostty",
-        "com.raphamorim.rio",
-        // GPU-rendered editors
-        "dev.zed.Zed",
-        "dev.zed.Zed-Preview",
-        // GPU-rendered design tools (WebGL canvas)
-        "com.figma.Desktop",
-    ]
-
-    // Bundle ID prefixes for GPU-rendered app families (Java Swing, Sublime's custom engine)
-    private static let gpuRenderedAppPrefixes: [String] = [
-        "com.cmuxterm.", // cmux embeds Ghostty's renderer; covers nightly/debug builds
-        "dev.herdr.", // Herdr uses GPUI + Ghostty; covers dev/nightly builds
-        "com.jetbrains.",
-        "com.sublimetext.",
-        "com.sublimemerge",
     ]
 
     // Terminal and integrated-terminal hosts where apps may publish their own
@@ -86,26 +74,63 @@ public final class TextReader {
 
     // MARK: - Public API
 
-    static func appNeedsClipboardFallback(bundleID: String) -> Bool {
-        gpuRenderedApps.contains(bundleID)
-            || gpuRenderedAppPrefixes.contains(where: { bundleID.hasPrefix($0) })
-    }
-
     static func appMayPublishSelectionToClipboard(bundleID: String) -> Bool {
         passiveSelectionClipboardApps.contains(bundleID)
             || passiveSelectionClipboardAppPrefixes.contains(where: { bundleID.hasPrefix($0) })
-    }
-
-    /// Whether the frontmost app is a known GPU-rendered app that needs clipboard fallback.
-    public func frontmostAppNeedsClipboardFallback() -> Bool {
-        guard let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else { return false }
-        return Self.appNeedsClipboardFallback(bundleID: bundleID)
     }
 
     /// Whether the frontmost app may copy selection to the pasteboard itself.
     public func frontmostAppMayPublishSelectionToClipboard() -> Bool {
         guard let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else { return false }
         return Self.appMayPublishSelectionToClipboard(bundleID: bundleID)
+    }
+
+    /// Wait until physically held hotkey modifiers are released before synthesizing Cmd+C,
+    /// so held Ctrl/Option/Shift keys are not combined with our synthetic Copy event.
+    static func waitForModifiersToRelease(
+        currentFlags: () -> CGEventFlags = {
+            CGEventSource.flagsState(.hidSystemState)
+        },
+        isInterrupted: () -> Bool = { false },
+        maximumPolls: Int = 50,
+        waitForNextPoll: @Sendable () async -> Void = {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        },
+        afterPoll: () -> Void = {}
+    ) async -> ModifierReleaseOutcome {
+        var pollsWaited = 0
+        for _ in 0..<maximumPolls {
+            if Task.isCancelled || isInterrupted() {
+                return .interrupted
+            }
+            if currentFlags().intersection(interferingCopyModifiers).isEmpty {
+                if pollsWaited > 0 {
+                    await waitForNextPoll()
+                    afterPoll()
+                    if Task.isCancelled || isInterrupted() {
+                        return .interrupted
+                    }
+                }
+                return .released
+            }
+            pollsWaited += 1
+            await waitForNextPoll()
+            afterPoll()
+        }
+        if Task.isCancelled || isInterrupted() {
+            return .interrupted
+        }
+        if currentFlags().intersection(interferingCopyModifiers).isEmpty {
+            if pollsWaited > 0 {
+                await waitForNextPoll()
+                afterPoll()
+                if Task.isCancelled || isInterrupted() {
+                    return .interrupted
+                }
+            }
+            return .released
+        }
+        return .timedOut
     }
 
     /// Read selected text from the frontmost app.
@@ -148,43 +173,46 @@ public final class TextReader {
         return (text: processed, source: source, bundleID: bundleID, bounds: bounds)
     }
 
-    /// Read selected text using clipboard fallback (for hotkey mode or GPU-rendered apps).
-    /// This simulates Cmd+C and reads the clipboard.
-    public func readSelectionViaClipboard() -> (text: String, source: String, bundleID: String?)? {
+    /// On-demand selection read (for explicit hotkey or external URL triggers).
+    /// Tries Accessibility first, then falls back to an asynchronous clipboard copy
+    /// without blocking the main thread or simulating Cmd+C during mouse gestures.
+    public func readSelectionViaClipboardAsync(
+        waitForModifiersToRelease: Bool = false
+    ) async -> (text: String, source: String, bundleID: String?, bounds: CGRect?)? {
         guard let app = NSWorkspace.shared.frontmostApplication else {
-            debugLog("readSelectionViaClipboard: no frontmost app")
+            debugLog("readSelectionViaClipboardAsync: no frontmost app")
             return nil
         }
         let bundleID = app.bundleIdentifier
-        debugLog("readSelectionViaClipboard: frontmost=\(bundleID ?? "nil")")
+        debugLog("readSelectionViaClipboardAsync: frontmost=\(bundleID ?? "nil")")
 
         if SettingsManager.shared.isPaused {
-            debugLog("readSelectionViaClipboard: paused")
+            debugLog("readSelectionViaClipboardAsync: paused")
             return nil
         }
         if let bid = bundleID, SettingsManager.shared.excludedAppBundleIDs.contains(bid) {
-            debugLog("readSelectionViaClipboard: excluded app \(bid)")
+            debugLog("readSelectionViaClipboardAsync: excluded app \(bid)")
             return nil
         }
 
         // Try AX first
-        debugLog("readSelectionViaClipboard: trying AX...")
+        debugLog("readSelectionViaClipboardAsync: trying AX...")
         if let result = readSelection() {
-            debugLog("readSelectionViaClipboard: AX succeeded")
-            return (text: result.text, source: result.source, bundleID: result.bundleID)
+            debugLog("readSelectionViaClipboardAsync: AX succeeded")
+            return result
         }
 
-        // Clipboard fallback
-        debugLog("readSelectionViaClipboard: AX failed, trying clipboard fallback...")
-        guard let text = simulateCopyAndRead() else {
-            debugLog("readSelectionViaClipboard: clipboard fallback also failed")
+        // Clipboard fallback (on-demand only)
+        debugLog("readSelectionViaClipboardAsync: AX failed, trying on-demand clipboard fallback...")
+        guard let text = await simulateCopyAndReadAsync(waitForModifiersToRelease: waitForModifiersToRelease) else {
+            debugLog("readSelectionViaClipboardAsync: clipboard fallback also failed")
             return nil
         }
         let processed = SettingsManager.shared.normalizeWhitespace ? normalizeWhitespace(text) : text
         guard !processed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
 
         let source = app.localizedName ?? bundleID ?? "Unknown"
-        return (text: processed, source: source, bundleID: bundleID)
+        return (text: processed, source: source, bundleID: bundleID, bounds: nil)
     }
 
     /// Read text that the frontmost app already placed on the pasteboard during
@@ -299,8 +327,38 @@ public final class TextReader {
         return nil
     }
 
-    /// Clipboard fallback — simulate Cmd+C, read, restore if no later copy arrived.
-    private func simulateCopyAndRead() -> String? {
+    /// On-demand clipboard fallback — wait for physical hotkey modifiers to release,
+    /// then simulate Cmd+C (or press Edit->Copy if modifiers stay held), read, and restore.
+    private func simulateCopyAndReadAsync(waitForModifiersToRelease: Bool) async -> String? {
+        guard let sourcePID = NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+            return nil
+        }
+
+        if waitForModifiersToRelease {
+            let initialClickCount = CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDown)
+            let initialRightClickCount = CGEventSource.counterForEventType(.combinedSessionState, eventType: .rightMouseDown)
+            let outcome = await Self.waitForModifiersToRelease(isInterrupted: {
+                CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDown) != initialClickCount
+                    || CGEventSource.counterForEventType(.combinedSessionState, eventType: .rightMouseDown) != initialRightClickCount
+                    || NSWorkspace.shared.frontmostApplication?.processIdentifier != sourcePID
+            })
+            switch outcome {
+            case .released:
+                break
+            case .interrupted:
+                debugLog("simulateCopyAndReadAsync: aborted while waiting for modifier release")
+                return nil
+            case .timedOut:
+                debugLog("simulateCopyAndReadAsync: modifiers still held after timeout, trying AX Copy menu item")
+                return await performAXCopyMenuItemAsync(for: sourcePID)
+            }
+        }
+
+        guard !Task.isCancelled,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == sourcePID else {
+            return nil
+        }
+
         // Construct both events before borrowing the clipboard, so a creation
         // failure leaves the user's contents untouched.
         guard let source = CGEventSource(stateID: .combinedSessionState),
@@ -312,14 +370,11 @@ public final class TextReader {
         keyUp.flags = .maskCommand
         keyDown.setIntegerValueField(.eventSourceUserData, value: Self.syntheticCopyEventTag)
         keyUp.setIntegerValueField(.eventSourceUserData, value: Self.syntheticCopyEventTag)
-        // These counters also advance while this synchronous read is waiting.
-        // NSEvent's main-thread monitor cannot notice a competing Copy until
-        // after the wait has returned. Allow our one synthetic key-down only.
+
         let keyCount = CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
         let clickCount = CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDown)
         let rightClickCount = CGEventSource.counterForEventType(.combinedSessionState, eventType: .rightMouseDown)
-        let sourcePID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        return ClipboardCopyReader.read(from: .general, copy: {
+        return await ClipboardCopyReader.readAsync(from: .general, copy: {
             keyDown.post(tap: .cghidEventTap)
             keyUp.post(tap: .cghidEventTap)
         }, isInterrupted: {
@@ -328,6 +383,87 @@ public final class TextReader {
                 || CGEventSource.counterForEventType(.combinedSessionState, eventType: .rightMouseDown) != rightClickCount
                 || NSWorkspace.shared.frontmostApplication?.processIdentifier != sourcePID
         })
+    }
+
+    private func performAXCopyMenuItemAsync(for sourcePID: pid_t) async -> String? {
+        guard !Task.isCancelled,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == sourcePID,
+              let copyItem = findEnabledCopyMenuItem(for: sourcePID) else {
+            return nil
+        }
+
+        let keyCount = CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
+        let clickCount = CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDown)
+        let rightClickCount = CGEventSource.counterForEventType(.combinedSessionState, eventType: .rightMouseDown)
+        var actionError: AXError = .success
+        let text = await ClipboardCopyReader.readAsync(from: .general, copy: {
+            actionError = AXUIElementPerformAction(copyItem, kAXPressAction as CFString)
+        }, isInterrupted: {
+            actionError != .success
+                || CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown) != keyCount
+                || CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDown) != clickCount
+                || CGEventSource.counterForEventType(.combinedSessionState, eventType: .rightMouseDown) != rightClickCount
+                || NSWorkspace.shared.frontmostApplication?.processIdentifier != sourcePID
+        })
+        if actionError != .success {
+            debugLog("performAXCopyMenuItemAsync: AXPress failed (\(actionError.rawValue))")
+        }
+        return text
+    }
+
+    private func findEnabledCopyMenuItem(for pid: pid_t) -> AXUIElement? {
+        let appElement = AXUIElementCreateApplication(pid)
+        var menuBarValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, kAXMenuBarAttribute as CFString, &menuBarValue) == .success,
+              let menuBar = menuBarValue else {
+            return nil
+        }
+        var menuBarItemsValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(menuBar as! AXUIElement, kAXChildrenAttribute as CFString, &menuBarItemsValue) == .success,
+              let menuBarItems = menuBarItemsValue as? [AXUIElement] else {
+            return nil
+        }
+        for barItem in menuBarItems {
+            var submenuChildrenValue: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(barItem, kAXChildrenAttribute as CFString, &submenuChildrenValue) == .success,
+                  let submenus = submenuChildrenValue as? [AXUIElement] else {
+                continue
+            }
+            for menu in submenus {
+                var itemsValue: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(menu, kAXChildrenAttribute as CFString, &itemsValue) == .success,
+                      let items = itemsValue as? [AXUIElement] else {
+                    continue
+                }
+                for item in items {
+                    var cmdCharValue: CFTypeRef?
+                    guard AXUIElementCopyAttributeValue(item, kAXMenuItemCmdCharAttribute as CFString, &cmdCharValue) == .success,
+                          let cmdChar = cmdCharValue as? String,
+                          cmdChar.caseInsensitiveCompare("c") == .orderedSame else {
+                        continue
+                    }
+                    var modifiersValue: CFTypeRef?
+                    let modifiersResult = AXUIElementCopyAttributeValue(
+                        item, kAXMenuItemCmdModifiersAttribute as CFString, &modifiersValue
+                    )
+                    let modifiers: UInt32
+                    if modifiersResult == .success, let number = modifiersValue as? NSNumber {
+                        modifiers = number.uint32Value
+                    } else {
+                        modifiers = 0
+                    }
+                    guard modifiers == 0 else { continue }
+
+                    var enabledValue: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(item, kAXEnabledAttribute as CFString, &enabledValue) == .success,
+                       let enabled = enabledValue as? Bool, !enabled {
+                        return nil
+                    }
+                    return item
+                }
+            }
+        }
+        return nil
     }
 
     // MARK: - Focused Element

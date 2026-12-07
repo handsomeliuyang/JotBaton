@@ -96,34 +96,40 @@ public final class RemarcURLHandler: NSObject {
             debugLog("RemarcURLHandler: paused, dropping URL")
             return
         }
-        guard let selection = SelectionMonitor.shared.readRecentSelection() else {
-            // No feedback surface exists outside the popover, so this is silent
-            // to the user. Tracked in the design spec as a known gap.
-            debugLog("RemarcURLHandler: no selection could be resolved, dropping URL")
-            return
-        }
+        Task { @MainActor in
+            guard let selection = await SelectionMonitor.shared.readRecentSelection() else {
+                // No feedback surface exists outside the popover, so this is silent
+                // to the user. Tracked in the design spec as a known gap.
+                debugLog("RemarcURLHandler: no selection could be resolved, dropping URL")
+                return
+            }
+            guard !SettingsManager.shared.isPaused else {
+                debugLog("RemarcURLHandler: paused while resolving selection, dropping URL")
+                return
+            }
 
-        debugLog("RemarcURLHandler: opening composer for \"\(selection.text.prefix(40))\"")
-        CommentInputController.shared.showForSelection(selection)
+            debugLog("RemarcURLHandler: opening composer for \"\(selection.text.prefix(40))\"")
+            CommentInputController.shared.showForSelection(selection)
 
-        // Set pendingExternalPageContext only AFTER showForSelection, not before.
-        // showForSelection starts a new draft via beginDraft, which unconditionally
-        // resets pendingExternalPageContext to nil on every call
-        // (CommentInputWindowController.swift:167), specifically so a stale value
-        // from a previous draft can never leak into a new one. Setting it first
-        // would have that reset wipe what we just set, one call later, every time.
-        // Do not "tidy" this back above the showForSelection call.
-        //
-        // PopClip's page metadata is only a fallback for browsers without the
-        // Chrome extension - saveComment prefers live Chrome context and Chrome
-        // element context over this field, via WebContextAttachmentPolicy.resolve
-        // (CommentInputWindowController.swift:630-635). This field is
-        // deliberately separate from WebSocketService.shared.pendingWebContext:
-        // that field is written asynchronously by the extension's WebSocket
-        // listener at any time, independent of which draft is open, so it
-        // cannot safely double as "context adopted for this draft".
-        if let pageUrl = request.pageUrl {
-            CommentInputController.shared.pendingExternalPageContext = WebContext(pageUrl: pageUrl)
+            // Set pendingExternalPageContext only AFTER showForSelection, not before.
+            // showForSelection starts a new draft via beginDraft, which unconditionally
+            // resets pendingExternalPageContext to nil on every call
+            // (CommentInputWindowController.swift:167), specifically so a stale value
+            // from a previous draft can never leak into a new one. Setting it first
+            // would have that reset wipe what we just set, one call later, every time.
+            // Do not "tidy" this back above the showForSelection call.
+            //
+            // PopClip's page metadata is only a fallback for browsers without the
+            // Chrome extension - saveComment prefers live Chrome context and Chrome
+            // element context over this field, via WebContextAttachmentPolicy.resolve
+            // (CommentInputWindowController.swift:630-635). This field is
+            // deliberately separate from WebSocketService.shared.pendingWebContext:
+            // that field is written asynchronously by the extension's WebSocket
+            // listener at any time, independent of which draft is open, so it
+            // cannot safely double as "context adopted for this draft".
+            if let pageUrl = request.pageUrl {
+                CommentInputController.shared.pendingExternalPageContext = WebContext(pageUrl: pageUrl)
+            }
         }
     }
 }

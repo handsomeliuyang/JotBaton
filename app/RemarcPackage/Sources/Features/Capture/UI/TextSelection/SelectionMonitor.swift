@@ -7,8 +7,9 @@ import ApplicationServices
 ///
 /// Architecture:
 /// 1. Monitors global mouse events (drag+release, double-click) to detect WHEN selection happens
-/// 2. Delegates to TextReader for the actual text retrieval (AX → WebKit → clipboard)
+/// 2. Delegates to TextReader for non-intrusive retrieval (AX → WebKit → passive terminal pasteboard)
 /// 3. Publishes `currentSelection` for the tooltip and other subscribers
+/// 4. Reserves simulated Cmd+C strictly for explicit on-demand triggers (hotkey / external URL)
 @MainActor
 public final class SelectionMonitor: ObservableObject {
     public static let shared = SelectionMonitor()
@@ -94,12 +95,10 @@ public final class SelectionMonitor: ObservableObject {
         debugLog("SelectionMonitor: Stopped")
     }
 
-    /// One-shot read for hotkey trigger. Prefers the already-captured selection
-    /// (from mouse-event detection), then falls back to a fresh AX/clipboard read.
-    public func readCurrentSelection() -> TextSelection? {
-        // Use the selection already captured by mouse-event monitoring if available.
-        // This is more reliable than a fresh read during a Carbon hotkey callback,
-        // where simulated Cmd+C can fail due to physical modifier keys still held.
+    /// One-shot read for explicit triggers (hotkey / external URL). Prefers the
+    /// already-captured selection from non-intrusive monitoring, then falls back
+    /// to a fresh AX read and finally an on-demand clipboard copy.
+    public func readCurrentSelection(waitForModifiersToRelease: Bool = false) async -> TextSelection? {
         if let existing = currentSelection {
             debugLog("readCurrentSelection: using existing selection")
             return existing
@@ -108,13 +107,12 @@ public final class SelectionMonitor: ObservableObject {
         debugLog("readCurrentSelection: no stored selection, trying fresh read")
         // Fallback when no selection was captured: used directly by the hotkey,
         // and as the last resort of readRecentSelection when neither the live
-        // selection nor the stash has anything. Not specific to hotkeyOnly mode -
-        // that mode leaves the monitor running, so currentSelection is populated
-        // the same as in auto-detect.
-        if let result = TextReader.shared.readSelectionViaClipboard() {
+        // selection nor the stash has anything.
+        if let result = await TextReader.shared.readSelectionViaClipboardAsync(
+            waitForModifiersToRelease: waitForModifiersToRelease
+        ) {
             let mouseLocation = NSEvent.mouseLocation
-            let bounds = TextReader.shared.readSelection()?.bounds
-            let rect = bounds ?? CGRect(x: mouseLocation.x - 50, y: mouseLocation.y, width: 100, height: 20)
+            let rect = result.bounds ?? CGRect(x: mouseLocation.x - 50, y: mouseLocation.y, width: 100, height: 20)
             return TextSelection(
                 text: result.text,
                 source: result.source,
@@ -132,7 +130,7 @@ public final class SelectionMonitor: ObservableObject {
     /// The stash is consumed on read. Leaving it in place would let a second
     /// trigger inside the window silently reuse a selection the user has already
     /// moved on from, producing a duplicate comment on stale text.
-    public func readRecentSelection(maxAge: CFAbsoluteTime = 2.0) -> TextSelection? {
+    public func readRecentSelection(maxAge: CFAbsoluteTime = 2.0) async -> TextSelection? {
         if let existing = currentSelection {
             debugLog("readRecentSelection: using live selection")
             return existing
@@ -143,7 +141,7 @@ public final class SelectionMonitor: ObservableObject {
             return stashed
         }
         debugLog("readRecentSelection: falling back to a fresh read")
-        return readCurrentSelection()
+        return await readCurrentSelection(waitForModifiersToRelease: false)
     }
 
     // MARK: - Mouse Event Handling
@@ -216,23 +214,18 @@ public final class SelectionMonitor: ObservableObject {
         // Use gesture-end mouse position (more accurate than current position after delay)
         let fallbackMouse = gestureEndMouseLocation ?? NSEvent.mouseLocation
 
-        // Try AX first, then passive copy-on-select for terminal renderers,
-        // then simulated Cmd+C only for apps known to need it. Blindly simulating
-        // Cmd+C in arbitrary apps interferes with non-text drag gestures (e.g.
-        // CleanShot region selection interprets the synthetic Cmd+C as "capture").
+        // Automatic gesture monitoring only uses non-intrusive readers:
+        // AX first, then passive copy-on-select for terminal renderers.
+        // Never simulate Cmd+C on mouse drags or clicks — doing so fires fake
+        // Copy events during window/scrollbar/canvas drags, triggers IDE
+        // copy-current-line behavior, and pollutes clipboard managers.
+        // Apps without AX or copy-on-select use on-demand reads via hotkey/URL.
         var result = TextReader.shared.readSelection()
         if result == nil && TextReader.shared.frontmostAppMayPublishSelectionToClipboard() {
             debugLog("SelectionMonitor: AX failed in terminal-style app, checking passive pasteboard selection")
             if let clipResult = TextReader.shared.readSelectionFromPasteboardIfChanged(
                 since: gestureStartPasteboardChangeCount
             ) {
-                result = (text: clipResult.text, source: clipResult.source, bundleID: clipResult.bundleID,
-                          bounds: CGRect(x: fallbackMouse.x - 50, y: fallbackMouse.y, width: 100, height: 5))
-            }
-        }
-        if result == nil && TextReader.shared.frontmostAppNeedsClipboardFallback() {
-            debugLog("SelectionMonitor: AX failed in GPU-rendered app, trying clipboard fallback")
-            if let clipResult = TextReader.shared.readSelectionViaClipboard() {
                 result = (text: clipResult.text, source: clipResult.source, bundleID: clipResult.bundleID,
                           bounds: CGRect(x: fallbackMouse.x - 50, y: fallbackMouse.y, width: 100, height: 5))
             }

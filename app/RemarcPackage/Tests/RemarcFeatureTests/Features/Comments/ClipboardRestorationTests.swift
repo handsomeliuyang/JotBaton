@@ -382,6 +382,49 @@ struct ClipboardRestorationTests {
             #expect(pasteboard.string(forType: .string) == "New copy during read")
         }
     }
+
+    @Test("Async selection reading restores after copy arrival and settling")
+    func asyncSelectionCopyArrival() async {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        copy("Original", to: pasteboard)
+        var poll = 0
+        let result = await ClipboardCopyReader.readAsync(
+            from: pasteboard,
+            copy: {},
+            waitForNextPoll: {},
+            afterPoll: {
+                poll += 1
+                if poll == 5 { copy("Selected text", to: pasteboard) }
+            }
+        )
+        #expect(result == "Selected text")
+        #expect(poll == 35)
+        #expect(pasteboard.string(forType: .string) == "Original")
+        #expect(pasteboard.types?.contains(concealed) == false)
+    }
+
+    @Test("Async selection reading preserves a newer copy when interrupted")
+    func asyncInterveningCopyWins() async {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        copy("Original", to: pasteboard)
+        var poll = 0
+        let result = await ClipboardCopyReader.readAsync(
+            from: pasteboard,
+            copy: {},
+            isInterrupted: { poll >= 5 },
+            waitForNextPoll: {},
+            afterPoll: {
+                poll += 1
+                if poll == 1 { copy("Selected", to: pasteboard) }
+                if poll == 5 { copy("User copy", to: pasteboard) }
+            }
+        )
+        #expect(result == nil)
+        #expect(pasteboard.string(forType: .string) == "User copy")
+        #expect(pasteboard.types?.contains(ClipboardRestoration.transientType) == false)
+    }
 }
 
 private final class DeferredClipboardData: NSObject, NSPasteboardItemDataProvider {

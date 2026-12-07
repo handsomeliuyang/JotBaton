@@ -134,4 +134,58 @@ enum ClipboardCopyReader {
         }
         return nil
     }
+
+    /// Non-blocking async variant for on-demand selection reads so waiting for
+    /// a slow or empty copy never stalls the main run loop.
+    static func readAsync(
+        from pasteboard: NSPasteboard,
+        copy: () -> Void,
+        isInterrupted: () -> Bool = { false },
+        maximumPolls: Int = 200,
+        settlingPolls: Int = 30,
+        waitForNextPoll: @Sendable () async -> Void = { try? await Task.sleep(nanoseconds: 2_000_000) },
+        afterPoll: () -> Void = {}
+    ) async -> String? {
+        guard let restoration = ClipboardRestoration.begin(on: pasteboard) else { return nil }
+        var copyChangeCount: Int?
+        var copiedText: String?
+        var quietPolls = 0
+        copy()
+
+        for _ in 0..<maximumPolls {
+            await waitForNextPoll()
+            afterPoll()
+            guard !Task.isCancelled, !isInterrupted() else {
+                _ = restoration.restore(ifUnchangedSince: copyChangeCount ?? restoration.changeCount)
+                return nil
+            }
+            let current = pasteboard.changeCount
+            if current == restoration.changeCount { continue }
+
+            if current != copyChangeCount || copiedText == nil {
+                let text = pasteboard.string(forType: .string)
+                guard pasteboard.changeCount == current else { return nil }
+                if let copiedText, text != copiedText { return nil }
+                if let text { copiedText = text }
+            }
+            if current != copyChangeCount {
+                copyChangeCount = current
+                quietPolls = 0
+            } else {
+                quietPolls += 1
+            }
+            guard let copiedText, quietPolls >= settlingPolls else { continue }
+            guard !Task.isCancelled, !isInterrupted() else {
+                _ = restoration.restore(ifUnchangedSince: current)
+                return nil
+            }
+            guard restoration.restore(ifUnchangedSince: current) else { return nil }
+            return copiedText
+        }
+
+        if Task.isCancelled || isInterrupted() || copyChangeCount == nil || quietPolls >= settlingPolls {
+            _ = restoration.restore(ifUnchangedSince: copyChangeCount ?? restoration.changeCount)
+        }
+        return nil
+    }
 }

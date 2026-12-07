@@ -10,6 +10,8 @@ import KeyboardShortcuts
 public final class GlobalHotkey {
     public static let shared = GlobalHotkey()
 
+    private var selectionHotkeyTask: Task<Void, Never>?
+
     private init() {}
 
     /// Register the configurable global hotkey for comment-on-selection
@@ -43,6 +45,8 @@ public final class GlobalHotkey {
     }
 
     public func unregister() {
+        selectionHotkeyTask?.cancel()
+        selectionHotkeyTask = nil
         KeyboardShortcuts.disable(.commentOnSelection)
         KeyboardShortcuts.disable(.quickNote)
         KeyboardShortcuts.disable(.screenshotComment)
@@ -68,15 +72,24 @@ public final class GlobalHotkey {
             return
         }
 
-        let frontApp = NSWorkspace.shared.frontmostApplication
-        debugLog("GlobalHotkey: frontmost app = \(frontApp?.bundleIdentifier ?? "nil") (pid \(frontApp?.processIdentifier ?? -1))")
+        selectionHotkeyTask?.cancel()
+        selectionHotkeyTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let frontApp = NSWorkspace.shared.frontmostApplication
+            debugLog("GlobalHotkey: frontmost app = \(frontApp?.bundleIdentifier ?? "nil") (pid \(frontApp?.processIdentifier ?? -1))")
 
-        if let selection = SelectionMonitor.shared.readCurrentSelection() {
-            debugLog("GlobalHotkey: got selection: \"\(selection.text.prefix(40))\"")
-            CommentInputController.shared.showForSelection(selection)
-        } else {
-            debugLog("GlobalHotkey: readCurrentSelection returned nil — opening quick note")
-            CommentInputController.shared.showStandaloneNote()
+            let selection = await SelectionMonitor.shared.readCurrentSelection(waitForModifiersToRelease: true)
+            guard !Task.isCancelled else { return }
+            guard !SettingsManager.shared.isPaused else { return }
+
+            if let selection {
+                debugLog("GlobalHotkey: got selection: \"\(selection.text.prefix(40))\"")
+                CommentInputController.shared.showForSelection(selection)
+            } else {
+                debugLog("GlobalHotkey: readCurrentSelection returned nil — opening quick note")
+                CommentInputController.shared.showStandaloneNote()
+            }
+            self.selectionHotkeyTask = nil
         }
     }
 

@@ -1,8 +1,9 @@
 @testable import RemarcFeature
+import CoreGraphics
 import Testing
 
 @MainActor
-@Suite("TextReader app classification")
+@Suite("TextReader app classification and on-demand copy")
 struct TextReaderAppClassificationTests {
     @Test("Claude Code terminal hosts can publish selection to pasteboard")
     func terminalHostsMayPublishSelectionToClipboard() {
@@ -22,15 +23,58 @@ struct TextReaderAppClassificationTests {
         #expect(!TextReader.appMayPublishSelectionToClipboard(bundleID: "company.thebrowser.Browser"))
     }
 
-    @Test("GPU rendered apps keep simulated clipboard fallback")
-    func gpuRenderedAppsNeedClipboardFallback() {
-        #expect(TextReader.appNeedsClipboardFallback(bundleID: "dev.warp.Warp-Stable"))
-        #expect(TextReader.appNeedsClipboardFallback(bundleID: "dev.zed.Zed"))
-        #expect(TextReader.appNeedsClipboardFallback(bundleID: "com.jetbrains.intellij"))
-        #expect(TextReader.appNeedsClipboardFallback(bundleID: "com.cmuxterm.app"))
-        #expect(TextReader.appNeedsClipboardFallback(bundleID: "com.cmuxterm.app.nightly"))
-        #expect(TextReader.appNeedsClipboardFallback(bundleID: "dev.herdr.app"))
-        #expect(TextReader.appNeedsClipboardFallback(bundleID: "dev.herdr.app.nightly"))
-        #expect(!TextReader.appNeedsClipboardFallback(bundleID: "com.apple.Terminal"))
+    @Test("Modifier release returns immediately when no interfering modifiers are held")
+    func modifierReleaseImmediateWhenClear() async {
+        var polls = 0
+        let outcome = await TextReader.waitForModifiersToRelease(
+            currentFlags: { .maskAlphaShift },
+            maximumPolls: 5,
+            waitForNextPoll: {},
+            afterPoll: { polls += 1 }
+        )
+        #expect(outcome == .released)
+        #expect(polls == 0)
+    }
+
+    @Test("Modifier release waits until held hotkey modifiers clear, then settles once")
+    func modifierReleaseWaitsForHotkeyModifiers() async {
+        var polls = 0
+        let outcome = await TextReader.waitForModifiersToRelease(
+            currentFlags: {
+                polls < 3 ? [.maskControl, .maskAlternate] : []
+            },
+            maximumPolls: 10,
+            waitForNextPoll: {},
+            afterPoll: { polls += 1 }
+        )
+        #expect(outcome == .released)
+        #expect(polls == 4)
+    }
+
+    @Test("Modifier release times out when modifiers remain held")
+    func modifierReleaseTimesOut() async {
+        var polls = 0
+        let outcome = await TextReader.waitForModifiersToRelease(
+            currentFlags: { [.maskControl, .maskAlternate] },
+            maximumPolls: 4,
+            waitForNextPoll: {},
+            afterPoll: { polls += 1 }
+        )
+        #expect(outcome == .timedOut)
+        #expect(polls == 4)
+    }
+
+    @Test("Modifier release aborts immediately on interruption")
+    func modifierReleaseAbortsOnInterruption() async {
+        var polls = 0
+        let outcome = await TextReader.waitForModifiersToRelease(
+            currentFlags: { [.maskSecondaryFn, .maskCommand] },
+            isInterrupted: { polls >= 2 },
+            maximumPolls: 10,
+            waitForNextPoll: {},
+            afterPoll: { polls += 1 }
+        )
+        #expect(outcome == .interrupted)
+        #expect(polls == 2)
     }
 }
