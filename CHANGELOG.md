@@ -2,6 +2,16 @@
 
 Notable changes to Remarc. The [GitHub Releases page](https://github.com/handsomeliuyang/Remarc/releases) is the authoritative list going forward.
 
+## 1.2.51 - 2026-12-07
+
+### 修复
+
+- 移除鼠标划词与拖动监听中的自动模拟 `Cmd+C` 行为，避免在终端、IDE、Figma 等 GPU 渲染应用中频繁触发意外复制、菜单闪烁、剪贴板污染及主线程卡顿；将模拟复制收口至快捷键与外部 URL 按需触发路径，并在发送前等待物理修饰键松开、异步轮询读取剪贴板，修饰键持续按住超时时回退至辅助功能「编辑 → 拷贝」菜单操作 ([4240893](https://github.com/handsomeliuyang/JotBaton/commit/4240893ce8acf0ad087bb42a1e4fe5aa2778c23f))
+
+[完整变更](https://github.com/handsomeliuyang/JotBaton/compare/v1.2.50...v1.2.51)
+
+<!-- remarc-release: {"base_tag": "v1.2.50", "build": "70", "source_sha": "4240893ce8acf0ad087bb42a1e4fe5aa2778c23f"} -->
+
 ## 1.2.50 - 2026-12-02
 
 ### 新增
