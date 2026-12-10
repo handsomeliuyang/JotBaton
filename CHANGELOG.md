@@ -2,6 +2,27 @@
 
 Notable changes to Remarc. The [GitHub Releases page](https://github.com/handsomeliuyang/Remarc/releases) is the authoritative list going forward.
 
+## 1.2.54 - 2026-12-10
+
+### 新增
+
+- 升级云同步格式至 `sync-v4`：采用按设备隔离的不可变增量日志（`ops/`）+ 定期压缩快照（`snapshots/`），单张卡片改动仅追加小增量文件，不再重写整份大 JSON，同时保持零网盘冲突（旧版 `sync-v3` 目录保留不自动删除） ([ab11dbf](https://github.com/handsomeliuyang/JotBaton/commit/ab11dbf7f140b201fff352b0047431738dd4d725))
+- 同步设置页新增云端图片资源数量/占用展示与「清理云端冗余资源」手动清理入口，并标记超过 14 天未同步的失活设备 ([ab11dbf](https://github.com/handsomeliuyang/JotBaton/commit/ab11dbf7f140b201fff352b0047431738dd4d725))
+
+### 优化与修复
+
+- 带标注截图云端瘦身为单 Blob（仅上传底图 + 内联矢量标注，接收端本地渲染成图，消除 3 倍文件放大与跨机重复写入） ([ab11dbf](https://github.com/handsomeliuyang/JotBaton/commit/ab11dbf7f140b201fff352b0047431738dd4d725))
+- 软删除的历史卡片不再长期占用云端图片引用，自动 GC 宽限期调整为 24 小时、清理周期 6 小时，超过 14 天的失活设备不再阻塞云端垃圾回收 ([ab11dbf](https://github.com/handsomeliuyang/JotBaton/commit/ab11dbf7f140b201fff352b0047431738dd4d725))
+- 修复历史记录过期清理仅在启动时执行的问题，补充每小时定时、唤醒、设置变更与同步前自动清理，并安全回收本地 `images/` 中超过 24 小时的未追踪孤儿图片 ([ab11dbf](https://github.com/handsomeliuyang/JotBaton/commit/ab11dbf7f140b201fff352b0047431738dd4d725))
+
+### 其他变更
+
+- 修正 `CloudSyncTests` 中 `#expect` 宏内异步闭包的抛错推断 ([bbdc70a](https://github.com/handsomeliuyang/JotBaton/commit/bbdc70a5a65f69914c14af35d054c86fb493c80b))
+
+[完整变更](https://github.com/handsomeliuyang/JotBaton/compare/v1.2.52...v1.2.54)
+
+<!-- remarc-release: {"base_tag": "v1.2.52", "build": "73", "source_sha": "bbdc70a5a65f69914c14af35d054c86fb493c80b"} -->
+
 ## 1.2.53 - 2026-12-10
 
 ### 新增
