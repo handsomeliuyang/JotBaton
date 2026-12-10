@@ -184,7 +184,10 @@ package enum CloudFileStatus {
 
     package static func isMissingFileError(_ error: Error) -> Bool {
         let nsError = error as NSError
-        if nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileNoSuchFileError { return true }
+        if nsError.domain == NSCocoaErrorDomain
+            && (nsError.code == NSFileNoSuchFileError || nsError.code == NSFileReadNoSuchFileError) {
+            return true
+        }
         if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOENT) { return true }
         if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError {
             return isMissingFileError(underlying)
