@@ -920,7 +920,8 @@ struct CloudSyncManagerTests {
             documents.beforeRead = { manager.disable() }
             manager.enable()
             await manager.syncNow()
-            #expect(try ICloudStorageProvider().listSnapshots(for: manager.deviceID, layout: layout).isEmpty)
+            let snapshots = try ICloudStorageProvider().listSnapshots(for: manager.deviceID, layout: layout)
+            #expect(snapshots.isEmpty)
             #expect(manager.folder == nil && manager.issue == nil)
             #expect(manager.health == .off)
         }
@@ -937,7 +938,8 @@ struct CloudSyncManagerTests {
             manager.enable()
             await manager.syncNow()
             #expect(documents.appState.comments[0].commentText == "Original")
-            #expect(try ICloudStorageProvider().listSnapshots(for: manager.deviceID, layout: layout).isEmpty)
+            let snapshots = try ICloudStorageProvider().listSnapshots(for: manager.deviceID, layout: layout)
+            #expect(snapshots.isEmpty)
             #expect(manager.folder == nil && manager.issue == nil)
         }
     }
@@ -982,7 +984,8 @@ struct CloudSyncManagerTests {
         await manager.syncNow()
         #expect(manager.lastSuccessAt != nil)
         #expect(manager.issue == nil)
-        #expect(!((try ICloudStorageProvider().listSnapshots(for: manager.deviceID, layout: SyncLayout(folder: cloud))).isEmpty))
+        let snapshots = try ICloudStorageProvider().listSnapshots(for: manager.deviceID, layout: SyncLayout(folder: cloud))
+        #expect(!snapshots.isEmpty)
     }
 
     @Test func downloadedImagesNotifyTheApplication() async throws {
