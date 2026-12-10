@@ -55,6 +55,7 @@ struct CloudSyncView: View {
                 if sync.isEnabled {
                     CloudSyncControls(compact: false)
                     if !sync.devices.isEmpty { deviceList }
+                    cloudStorageRow
                 } else if let issue = sync.issue {
                     inlineIssueBanner(issue)
                 }
@@ -63,6 +64,22 @@ struct CloudSyncView: View {
                     Button(L10n.tr("Show Sync Folder")) {
                         if let folder = sync.folder { NSWorkspace.shared.open(folder) }
                     }.disabled(sync.folder == nil)
+                    if sync.isEnabled {
+                        Button(sync.isCleaningCloudStorage ? L10n.tr("Cleaning…") : L10n.tr("Clean Up Cloud Storage")) {
+                            Task {
+                                if let outcome = await sync.cleanupUnusedBlobsNow() {
+                                    if outcome.deletedCount > 0 {
+                                        let size = ByteCountFormatter.string(fromByteCount: outcome.deletedBytes, countStyle: .file)
+                                        ToastManager.shared.show(L10n.tr("Cleaned up \(outcome.deletedCount) unused cloud image(s) (\(size))"))
+                                    } else {
+                                        ToastManager.shared.show(L10n.tr("Cloud storage is already clean"))
+                                    }
+                                }
+                            }
+                        }
+                        .disabled(sync.isSyncing || sync.folder == nil)
+                        .accessibilityIdentifier("sync.cleanupBlobs")
+                    }
                     if sync.canUndoLastSync {
                         Button(L10n.tr("Undo Last Sync…")) { confirmUndo = true }
                             .disabled(sync.isSyncing)
@@ -200,6 +217,20 @@ struct CloudSyncView: View {
         }
     }
 
+    private var cloudStorageRow: some View {
+        let formattedSize = ByteCountFormatter.string(fromByteCount: sync.cloudBlobBytes, countStyle: .file)
+        return HStack(spacing: 6) {
+            Image(systemName: "photo.stack")
+                .foregroundStyle(.secondary)
+            Text(L10n.tr("Cloud images"))
+            Spacer(minLength: 8)
+            Text(L10n.tr("\(sync.cloudBlobCount) file(s) · \(formattedSize)"))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+        .font(.system(size: 11))
+    }
+
     private func deviceStatus(_ device: SyncDeviceSummary) -> String {
         if device.needsNewerApp { return L10n.tr("Uses a newer JotBaton") }
         if device.isWaiting {
@@ -208,6 +239,9 @@ struct CloudSyncView: View {
                 : L10n.tr("Downloading from \(sync.providerShortName)…")
         }
         guard let time = device.updatedAt else { return "" }
+        if device.isStale {
+            return L10n.tr("Inactive · \(time.syncInterfaceFormatted())")
+        }
         return L10n.tr("Updated \(time.syncInterfaceFormatted())")
     }
 }

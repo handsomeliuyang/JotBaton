@@ -19,14 +19,31 @@ package enum SyncFileAvailability: Equatable, Sendable {
 package struct SyncBlobEntry: Equatable, Sendable {
     package let digest: String
     package let createdAt: Date?
+    package let size: Int64
 
-    package init(digest: String, createdAt: Date?) {
+    package init(digest: String, createdAt: Date?, size: Int64 = 0) {
         self.digest = digest
         self.createdAt = createdAt
+        self.size = size
     }
 }
 
-/// Abstracts where `sync-v3` device files and content-addressed blobs live,
+package struct SyncSeqFileEntry: Equatable, Sendable, Comparable {
+    package let seq: UInt64
+    package let filename: String
+
+    package init(seq: UInt64, filename: String) {
+        self.seq = seq
+        self.filename = filename
+    }
+
+    package static func < (lhs: SyncSeqFileEntry, rhs: SyncSeqFileEntry) -> Bool {
+        if lhs.seq != rhs.seq { return lhs.seq < rhs.seq }
+        return lhs.filename < rhs.filename
+    }
+}
+
+/// Abstracts where `sync-v4` device snapshots/ops and content-addressed blobs live,
 /// so the merge engine and coordinator stay identical across iCloud Drive,
 /// Google Drive (FileProvider), Syncthing, and other local sync folders.
 package protocol StorageProvider: Sendable {
@@ -36,6 +53,8 @@ package protocol StorageProvider: Sendable {
     func exists(_ url: URL) -> Bool
     func availability(_ url: URL) -> SyncFileAvailability
     func listDevices(_ layout: SyncLayout) throws -> [UUID]
+    func listSnapshots(for deviceID: UUID, layout: SyncLayout) throws -> [SyncSeqFileEntry]
+    func listOps(for deviceID: UUID, layout: SyncLayout) throws -> [SyncSeqFileEntry]
     func listBlobs(_ layout: SyncLayout) throws -> [SyncBlobEntry]
     func readData(at url: URL) throws -> Data
     func writeData(_ data: Data, to url: URL, onlyIfMissing: Bool) throws
@@ -187,6 +206,71 @@ package enum CloudFileStatus {
         }
     }
 
+    /// Lists `<UUID>` device subdirectories under `sync-v4/devices/`, ignoring
+    /// symlinks, hidden entries, and third-party conflict artifacts.
+    package static func listDeviceDirectories(in directory: URL) throws -> [UUID] {
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        let urls: [URL]
+        do {
+            urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)
+        } catch where isMissingFileError(error) {
+            return []
+        }
+        return urls.compactMap { url in
+            let name = url.lastPathComponent
+            guard !name.hasPrefix("."), let id = UUID(uuidString: name) else { return nil }
+            guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                  values.isSymbolicLink != true,
+                  values.isDirectory == true else { return nil }
+            return id
+        }.sorted { $0.uuidString < $1.uuidString }
+    }
+
+    /// Lists immutable sequence-numbered JSON files (`<8-digit-seq>.json` for snapshots
+    /// or `<8-digit-seq>-<tag>.json` for ops), deduplicating iCloud placeholders and
+    /// ignoring temp/conflict sidecars.
+    package static func listSeqFiles(
+        in directory: URL,
+        includeICloudPlaceholders: Bool,
+        requiresTag: Bool
+    ) throws -> [SyncSeqFileEntry] {
+        let names: [String]
+        do {
+            names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        } catch where isMissingFileError(error) {
+            return []
+        }
+        var seen = Set<String>()
+        var entries: [SyncSeqFileEntry] = []
+        for raw in names {
+            var name = raw
+            if includeICloudPlaceholders, name.hasPrefix("."), name.hasSuffix(".icloud") {
+                name = String(name.dropFirst().dropLast(7))
+            } else if name.hasPrefix(".") {
+                continue
+            }
+            guard name.hasSuffix(".json") else { continue }
+            let stem = String(name.dropLast(5))
+            let seq: UInt64
+            if requiresTag {
+                let parts = stem.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+                guard parts.count == 2,
+                      !parts[0].isEmpty, parts[0].allSatisfy(\.isASCII),
+                      let parsed = UInt64(parts[0]), parsed > 0,
+                      !parts[1].isEmpty,
+                      parts[1].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { continue }
+                seq = parsed
+            } else {
+                guard !stem.isEmpty, stem.allSatisfy({ $0.isASCII && $0.isNumber }),
+                      let parsed = UInt64(stem), parsed > 0 else { continue }
+                seq = parsed
+            }
+            guard seen.insert(name).inserted else { continue }
+            entries.append(SyncSeqFileEntry(seq: seq, filename: name))
+        }
+        return entries.sorted()
+    }
+
     /// Scans `blobs/` using metadata keys only (no FileProvider materialization).
     /// Takes `max(creationDate, contentModificationDate)` so preserved old mtimes
     /// or newly copied blobs both respect the grace period conservatively.
@@ -196,6 +280,7 @@ package enum CloudFileStatus {
             .isSymbolicLinkKey,
             .creationDateKey,
             .contentModificationDateKey,
+            .fileSizeKey,
         ]
         let urls: [URL]
         do {
@@ -218,15 +303,16 @@ package enum CloudFileStatus {
             let digest = String(name.dropLast(5))
             guard SyncAssets.isValidBlobDigest(digest) else { continue }
             let timestamp = [values.creationDate, values.contentModificationDate].compactMap { $0 }.max()
+            let size = Int64(values.fileSize ?? 0)
             if let existing = entriesByDigest[digest] {
                 let mergedDate: Date?
                 switch (existing.createdAt, timestamp) {
                 case let (lhs?, rhs?): mergedDate = max(lhs, rhs)
                 case (nil, _), (_, nil): mergedDate = nil
                 }
-                entriesByDigest[digest] = SyncBlobEntry(digest: digest, createdAt: mergedDate)
+                entriesByDigest[digest] = SyncBlobEntry(digest: digest, createdAt: mergedDate, size: max(existing.size, size))
             } else {
-                entriesByDigest[digest] = SyncBlobEntry(digest: digest, createdAt: timestamp)
+                entriesByDigest[digest] = SyncBlobEntry(digest: digest, createdAt: timestamp, size: size)
             }
         }
         return entriesByDigest.values.sorted { $0.digest < $1.digest }

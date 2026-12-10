@@ -11,16 +11,34 @@ package struct SyncDeviceSummary: Identifiable, Equatable, Sendable {
     package let updatedAt: Date?
     package let isWaiting: Bool
     package let needsNewerApp: Bool
+    package let isStale: Bool
+
+    package init(
+        id: UUID,
+        name: String,
+        updatedAt: Date?,
+        isWaiting: Bool,
+        needsNewerApp: Bool,
+        isStale: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.updatedAt = updatedAt
+        self.isWaiting = isWaiting
+        self.needsNewerApp = needsNewerApp
+        self.isStale = isStale
+    }
 }
 
-/// Keeps this Mac's document merged with every other Mac's published file,
-/// without user action. One pass runs at a time; requests that arrive during a
-/// pass coalesce into a single follow-up pass.
+/// Keeps this Mac's document merged with every other Mac's immutable snapshot/op
+/// log, without user action. One pass runs at a time; requests that arrive during
+/// a pass coalesce into a single follow-up pass.
 ///
-/// A pass: connect through the selected `StorageProvider`, pull and merge each
-/// device file (requesting downloads for cloud placeholders and moving on rather
-/// than blocking), install images, then publish this Mac's merged document.
-/// Local data never depends on the sync provider being ready.
+/// A pass: connect through the selected `StorageProvider`, pull and merge only
+/// unseen ops (or compacted snapshots) per remote device, install active images
+/// (rendering annotated screenshots locally from their single base blob + inline
+/// marks), publish this Mac's minimal delta op or compacted snapshot, and run
+/// periodic blob GC respecting active devices and stale-device TTL.
 @MainActor
 package final class CloudSyncManager: ObservableObject {
     private enum Keys {
@@ -51,9 +69,13 @@ package final class CloudSyncManager: ObservableObject {
     private let iCloudConnectOverride: (@Sendable (Bool) throws -> URL)?
     private let providerOverride: (@Sendable (StorageProviderKind, URL?) -> any StorageProvider)?
     private let imagesDidChange: @MainActor (Set<String>) -> Void
+    private let renderAnnotatedImage: SyncAssets.AnnotatedImageRenderer?
     private let nowProvider: @Sendable () -> Date
     private let blobGracePeriod: TimeInterval
+    private let manualBlobGracePeriod: TimeInterval
     private let blobCleanupInterval: TimeInterval
+    private let staleDeviceTTL: TimeInterval
+    private let compactionOpThreshold: Int
     private var generation = 0
     package let deviceID: UUID
     @Published package private(set) var isEnabled: Bool
@@ -66,6 +88,7 @@ package final class CloudSyncManager: ObservableObject {
         }
     }
     @Published package private(set) var isSyncing = false
+    @Published package private(set) var isCleaningCloudStorage = false
     @Published package private(set) var folder: URL?
     @Published package private(set) var issue: CloudSyncIssue?
     @Published package private(set) var devices: [SyncDeviceSummary] = []
@@ -75,6 +98,8 @@ package final class CloudSyncManager: ObservableObject {
     @Published package private(set) var waitingSince: Date?
     @Published package private(set) var unsyncedSince: Date?
     @Published package private(set) var canUndoLastSync = false
+    @Published package private(set) var cloudBlobCount = 0
+    @Published package private(set) var cloudBlobBytes: Int64 = 0
     /// Re-evaluates the time-based health thresholds while nothing else changes.
     @Published private var clock = Date()
 
@@ -89,8 +114,7 @@ package final class CloudSyncManager: ObservableObject {
     private var followUpDelay: TimeInterval = 5
     private var scopedICloudFolder: URL?
     private var scopedLocalFolder: URL?
-    private var watcher: DispatchSourceFileSystemObject?
-    private var watchedDirectory: WatchedDirectory?
+    private var watchers: [String: (identity: WatchedDirectory, source: DispatchSourceFileSystemObject)] = [:]
     private var cancellables = Set<AnyCancellable>()
 
     package var health: SyncHealth {
@@ -152,9 +176,13 @@ package final class CloudSyncManager: ObservableObject {
                  connect: (@Sendable (Bool) throws -> URL)? = nil,
                  providerFactory: (@Sendable (StorageProviderKind, URL?) -> any StorageProvider)? = nil,
                  imagesDidChange: @escaping @MainActor (Set<String>) -> Void = { _ in },
+                 renderAnnotatedImage: SyncAssets.AnnotatedImageRenderer? = nil,
                  now: @escaping @Sendable () -> Date = Date.init,
                  blobGracePeriod: TimeInterval = SyncAssets.blobGracePeriod,
-                 blobCleanupInterval: TimeInterval = SyncAssets.blobCleanupInterval) {
+                 manualBlobGracePeriod: TimeInterval = SyncAssets.manualBlobGracePeriod,
+                 blobCleanupInterval: TimeInterval = SyncAssets.blobCleanupInterval,
+                 staleDeviceTTL: TimeInterval = SyncAssets.staleDeviceTTL,
+                 compactionOpThreshold: Int = SyncCloud.defaultCompactionOpThreshold) {
         self.documents = documents
         self.root = root
         self.defaults = defaults
@@ -163,9 +191,13 @@ package final class CloudSyncManager: ObservableObject {
         self.iCloudConnectOverride = connect
         self.providerOverride = providerFactory
         self.imagesDidChange = imagesDidChange
+        self.renderAnnotatedImage = renderAnnotatedImage
         self.nowProvider = now
         self.blobGracePeriod = blobGracePeriod
+        self.manualBlobGracePeriod = manualBlobGracePeriod
         self.blobCleanupInterval = blobCleanupInterval
+        self.staleDeviceTTL = staleDeviceTTL
+        self.compactionOpThreshold = compactionOpThreshold
         isEnabled = defaults.bool(forKey: Keys.enabled)
         providerKind = defaults.string(forKey: Keys.providerKind).flatMap(StorageProviderKind.init(rawValue:)) ?? .iCloud
         deviceName = defaults.string(forKey: Keys.deviceName) ?? Host.current().localizedName ?? "This Mac"
@@ -341,8 +373,23 @@ package final class CloudSyncManager: ObservableObject {
         defer { isSyncing = false }
         repeat {
             rerunRequested = false
-            await runPass()
+            _ = await runPass(forceBlobCleanup: false)
         } while rerunRequested && isEnabled
+    }
+
+    /// Runs a full sync pass and immediately sweeps unreferenced cloud blobs
+    /// older than the short in-flight safety buffer (`manualBlobGracePeriod`),
+    /// ignoring the automatic 6-hour cleanup throttle.
+    @discardableResult
+    package func cleanupUnusedBlobsNow() async -> SyncAssets.CleanupOutcome? {
+        guard isEnabled, !isSyncing, !isCleaningCloudStorage else { return nil }
+        isSyncing = true
+        isCleaningCloudStorage = true
+        defer {
+            isCleaningCloudStorage = false
+            isSyncing = false
+        }
+        return await runPass(forceBlobCleanup: true)
     }
 
     package func authorizeAccess() async {
@@ -447,7 +494,8 @@ package final class CloudSyncManager: ObservableObject {
         }
     }
 
-    private func runPass() async {
+    @discardableResult
+    private func runPass(forceBlobCleanup: Bool) async -> SyncAssets.CleanupOutcome? {
         let generation = self.generation
         let provider = activeProvider()
         let kind = provider.kind
@@ -465,7 +513,6 @@ package final class CloudSyncManager: ObservableObject {
             needsSetup = false
             self.folder = folder
             let layout = SyncLayout(folder: folder)
-            watch(layout.devices)
 
             stage = .preparing
             try await localizeLegacyImages(generation: generation)
@@ -475,16 +522,18 @@ package final class CloudSyncManager: ObservableObject {
             try checkActive(generation)
             let waiting = pulled.waiting
             devices = pulled.summaries
+            watchRemoteDirectories(layout: layout, remoteIDs: pulled.deviceIDs)
 
             stage = .publishing
             let publishedDigests = try await publish(layout, provider: provider, generation: generation)
             try checkActive(generation)
 
-            await cleanupUnreferencedBlobsIfNeeded(
+            let cleanupOutcome = await cleanupUnreferencedBlobsIfNeeded(
                 layout: layout,
                 provider: provider,
                 referencedDigests: pulled.referencedDigests.union(publishedDigests),
                 allDevicesReadable: pulled.allDevicesReadable,
+                force: forceBlobCleanup,
                 generation: generation
             )
             try checkActive(generation)
@@ -498,13 +547,16 @@ package final class CloudSyncManager: ObservableObject {
             waitingSince = waiting > 0 ? (waitingSince ?? Date()) : nil
             persist()
             scheduleFollowUp(needed: waiting > 0 || unsyncedSince != nil)
+            return cleanupOutcome
         } catch is CancellationError {
             // Turning sync off or switching providers also invalidates a pass suspended in file IO.
+            return nil
         } catch {
-            guard isEnabled, generation == self.generation else { return }
+            guard isEnabled, generation == self.generation else { return nil }
             issue = .make(error, stage: stage, providerKind: kind)
             persist()
             scheduleFollowUp(needed: true)
+            return nil
         }
     }
 
@@ -543,6 +595,7 @@ package final class CloudSyncManager: ObservableObject {
     }
 
     private struct PullResult {
+        var deviceIDs: [UUID] = []
         var waiting = 0
         var summaries: [SyncDeviceSummary] = []
         var allDevicesReadable = true
@@ -551,9 +604,22 @@ package final class CloudSyncManager: ObservableObject {
 
     private func pullDevices(_ layout: SyncLayout, provider: any StorageProvider, generation: Int) async throws -> PullResult {
         let id = deviceID
+        let root = self.root
         let ids = try await Task.detached(priority: .utility) {
             try SyncCloud.listDevices(layout, provider: provider)
         }.value.filter { $0 != id }
+
+        let bases: [UUID: SyncDeviceSnapshot] = await Task.detached(priority: .utility) {
+            var map: [UUID: SyncDeviceSnapshot] = [:]
+            for remoteID in ids {
+                if let base = SyncLocalStore.loadBase(remoteID, in: root) {
+                    map[remoteID] = base
+                }
+            }
+            return map
+        }.value
+        try checkActive(generation)
+
         // Request every download first, then give the cloud provider a short grace period.
         // A file still remote after that is merged on a later pass.
         var results: [UUID: SyncCloud.LoadResult] = [:]
@@ -564,7 +630,7 @@ package final class CloudSyncManager: ObservableObject {
             try checkActive(generation)
             let batch = pending
             let loaded = await Task.detached(priority: .utility) {
-                batch.map { ($0, SyncCloud.load($0, layout: layout, provider: provider)) }
+                batch.map { ($0, SyncCloud.loadDevice($0, base: bases[$0], layout: layout, provider: provider)) }
             }.value
             for (key, value) in loaded { results[key] = value }
             pending = loaded.filter { $0.1 == .waiting }.map { $0.0 }
@@ -572,11 +638,14 @@ package final class CloudSyncManager: ObservableObject {
             try await Task.sleep(for: .seconds(1))
         }
 
-        var result = PullResult()
+        let now = nowProvider()
+        var result = PullResult(deviceIDs: ids)
         for remoteID in ids.sorted(by: { $0.uuidString < $1.uuidString }) {
             try checkActive(generation)
             let known = devices.first { $0.id == remoteID }
             switch results[remoteID] ?? .waiting {
+            case .empty:
+                continue
             case .waiting:
                 result.waiting += 1
                 result.allDevicesReadable = false
@@ -589,23 +658,36 @@ package final class CloudSyncManager: ObservableObject {
             case .invalid:
                 result.allDevicesReadable = false
                 continue
-            case .file(let remote):
-                result.referencedDigests.formUnion(remote.assets.values)
-                let waitingImages = try await merge(remote, layout: layout, provider: provider, generation: generation)
+            case .snapshot(let remote, let fromCache):
+                let isStale = now.timeIntervalSince(remote.writtenAt) > staleDeviceTTL
+                if !isStale {
+                    result.referencedDigests.formUnion(remote.assets.values.map(\.blobDigest))
+                }
+                let waitingImages: Int
+                if fromCache {
+                    waitingImages = 0
+                } else {
+                    waitingImages = try await merge(remote, base: bases[remoteID], layout: layout, provider: provider, generation: generation)
+                }
                 result.waiting += waitingImages
                 result.summaries.append(SyncDeviceSummary(id: remoteID, name: remote.deviceName, updatedAt: remote.writtenAt,
-                                                          isWaiting: waitingImages > 0, needsNewerApp: false))
+                                                          isWaiting: waitingImages > 0, needsNewerApp: false, isStale: isStale))
             }
         }
         return result
     }
 
-    /// Merges one device's file and installs the image files it brought.
-    /// Returns how many image files are still downloading.
-    private func merge(_ remote: SyncDeviceFile, layout: SyncLayout, provider: any StorageProvider, generation: Int) async throws -> Int {
+    /// Merges one device's reconstructed snapshot and installs any active image
+    /// files it brought. Returns how many image files are still downloading.
+    private func merge(
+        _ remote: SyncDeviceSnapshot,
+        base: SyncDeviceSnapshot?,
+        layout: SyncLayout,
+        provider: any StorageProvider,
+        generation: Int
+    ) async throws -> Int {
         let root = self.root
-        let remoteID = remote.deviceID
-        let base = await Task.detached(priority: .utility) { SyncLocalStore.loadBase(remoteID, in: root) }.value
+        let renderer = self.renderAnnotatedImage
         try checkActive(generation)
         guard base != remote else { return 0 }
         let localWinsTie = deviceID.uuidString > remote.deviceID.uuidString
@@ -618,17 +700,21 @@ package final class CloudSyncManager: ObservableObject {
             var cache = startingCache
             let local = SyncAssets.manifest(for: merged, root: root, cache: &cache)
             let plan = SyncAssets.plan(local: local, remote: remote.assets, base: base?.assets,
-                                       referenced: SyncAssets.files(referencedBy: merged), localWinsTie: localWinsTie)
-            let waiting = try SyncAssets.install(plan, root: root, layout: layout, provider: provider)
+                                       referenced: SyncAssets.activeImagePaths(referencedBy: merged), localWinsTie: localWinsTie)
+            let waiting = try SyncAssets.install(plan, root: root, layout: layout, provider: provider, renderAnnotatedImage: renderer)
             return (waiting, cache, Set(plan.keys).subtracting(waiting))
         }.value
         try checkActive(generation)
         digestCache = outcome.1
         imagesDidChange(outcome.2)
 
-        // Remember files still downloading as unchanged, so the next pass plans them again.
+        // Remember files still downloading as unchanged, and hold `seq` back until
+        // every planned blob finishes downloading so the next pass retries install.
         var saved = remote
-        for path in outcome.0 { saved.assets[path] = base?.assets[path] }
+        if !outcome.0.isEmpty {
+            saved.seq = base?.seq ?? 0
+            for path in outcome.0 { saved.assets[path] = base?.assets[path] }
+        }
         let finished = saved
         try await Task.detached(priority: .utility) { try SyncLocalStore.saveBase(finished, in: root) }.value
         return outcome.0.count
@@ -672,27 +758,39 @@ package final class CloudSyncManager: ObservableObject {
         let trimmed = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = trimmed.isEmpty ? (Host.current().localizedName ?? "Mac") : trimmed
         let startingCache = digestCache
-        let published = record.publishedDigest
-        let outcome = try await Task.detached(priority: .utility) { () -> (written: String?, uploaded: Bool?, cache: [String: SyncAssets.CachedDigest], digests: Set<String>) in
+        let now = nowProvider()
+        let threshold = compactionOpThreshold
+        let outcome = try await Task.detached(priority: .utility) { () -> (publish: SyncCloud.PublishOutcome, uploaded: Bool?, cache: [String: SyncAssets.CachedDigest], digests: Set<String>) in
             var cache = startingCache
             let manifest = SyncAssets.manifest(for: projection, root: root, cache: &cache)
             // Blobs first: another Mac never sees a reference before its bytes.
             try SyncAssets.upload(manifest, root: root, layout: layout, provider: provider)
-            let file = SyncDeviceFile(deviceID: id, deviceName: name, writtenAt: Date(), state: projection, assets: manifest)
-            let digest = file.contentDigest
-            var written: String?
-            if digest != published || !SyncCloud.exists(layout.deviceFile(id), provider: provider) {
-                try SyncCloud.write(file, layout: layout, provider: provider)
-                written = digest
+            let previous = SyncLocalStore.loadPublished(in: root)
+            let publishResult = try SyncCloud.publish(
+                previous: previous,
+                currentState: projection,
+                currentAssets: manifest,
+                deviceID: id,
+                deviceName: name,
+                now: now,
+                layout: layout,
+                provider: provider,
+                compactionOpThreshold: threshold
+            )
+            if publishResult.didWrite {
+                try SyncLocalStore.savePublished(publishResult.snapshot, in: root)
             }
-            let uploaded = try SyncCloud.uploadState(layout.deviceFile(id), provider: provider)
-            return (written, uploaded, cache, Set(manifest.values))
+            let trackedURL = layout.deviceDirectory(id).appendingPathComponent(publishResult.relativeFilePath)
+            let uploaded = try SyncCloud.uploadState(trackedURL, provider: provider)
+            return (publishResult, uploaded, cache, Set(manifest.values.map(\.blobDigest)))
         }.value
         try checkActive(generation)
         digestCache = outcome.cache
-        if let written = outcome.written {
-            record.publishedDigest = written
-            record.publishedAt = Date()
+        if outcome.publish.didWrite {
+            record.publishedDigest = outcome.publish.snapshot.contentDigest
+            record.publishedSeq = outcome.publish.snapshot.seq
+            record.publishedFilePath = outcome.publish.relativeFilePath
+            record.publishedAt = now
         }
         if outcome.uploaded == false { unsyncedSince = unsyncedSince ?? Date() } else { unsyncedSince = nil }
         return outcome.digests
@@ -703,17 +801,32 @@ package final class CloudSyncManager: ObservableObject {
         provider: any StorageProvider,
         referencedDigests: Set<String>,
         allDevicesReadable: Bool,
+        force: Bool,
         generation: Int
-    ) async {
-        guard allDevicesReadable else { return }
+    ) async -> SyncAssets.CleanupOutcome? {
         let now = nowProvider()
-        if let lastCleanup = record.lastBlobCleanupAt,
-           now.timeIntervalSince(lastCleanup) < blobCleanupInterval {
-            return
+        let due: Bool
+        if force {
+            due = true
+        } else if let lastCleanup = record.lastBlobCleanupAt {
+            due = now.timeIntervalSince(lastCleanup) >= blobCleanupInterval
+        } else {
+            due = true
         }
-        let gracePeriod = blobGracePeriod
+
+        if !allDevicesReadable || !due {
+            // Still refresh blob metrics cheaply from metadata without deleting anything.
+            if let existing = try? await Task.detached(priority: .utility) { try provider.listBlobs(layout) }.value,
+               isEnabled, generation == self.generation {
+                cloudBlobCount = existing.count
+                cloudBlobBytes = existing.reduce(Int64(0)) { $0 + $1.size }
+            }
+            return nil
+        }
+
+        let gracePeriod = force ? manualBlobGracePeriod : blobGracePeriod
         do {
-            let deleted = try await Task.detached(priority: .utility) {
+            let outcome = try await Task.detached(priority: .utility) {
                 try SyncAssets.cleanupBlobs(
                     referencedDigests: referencedDigests,
                     allDevicesReadable: allDevicesReadable,
@@ -723,13 +836,17 @@ package final class CloudSyncManager: ObservableObject {
                     gracePeriod: gracePeriod
                 )
             }.value
-            guard isEnabled, generation == self.generation else { return }
+            guard isEnabled, generation == self.generation else { return nil }
             record.lastBlobCleanupAt = now
-            if deleted > 0 {
-                debugLog("CloudSync: Cleaned up \(deleted) unreferenced blob(s)")
+            cloudBlobCount = outcome.remainingCount
+            cloudBlobBytes = outcome.remainingBytes
+            if outcome.deletedCount > 0 {
+                debugLog("CloudSync: Cleaned up \(outcome.deletedCount) unreferenced blob(s) (\(outcome.deletedBytes) bytes)")
             }
+            return outcome
         } catch {
             debugLog("CloudSync: Blob cleanup skipped due to error: \(error)")
+            return nil
         }
     }
 
@@ -739,19 +856,21 @@ package final class CloudSyncManager: ObservableObject {
         generation += 1
         scheduled?.cancel()
         followUp?.cancel()
-        watcher?.cancel()
-        watcher = nil
-        watchedDirectory = nil
+        cancelAllWatchers()
         folder = nil
         issue = nil
         devices = []
         waitingCount = 0
         waitingSince = nil
         unsyncedSince = nil
+        cloudBlobCount = 0
+        cloudBlobBytes = 0
     }
 
     private func resetSyncStateForProviderSwitch() {
         record.publishedDigest = nil
+        record.publishedSeq = 0
+        record.publishedFilePath = nil
         record.publishedAt = nil
         record.lastBlobCleanupAt = nil
         conflicts = []
@@ -787,28 +906,51 @@ package final class CloudSyncManager: ObservableObject {
         return nil
     }
 
-    /// Directory events cover new, replaced and hydrated device files across
-    /// iCloud Drive, Google Drive (FileProvider), and Syncthing.
-    private func watch(_ directory: URL) {
-        var st = stat()
-        let identity: WatchedDirectory? = lstat(directory.path, &st) == 0
-            ? WatchedDirectory(path: directory.path, dev: st.st_dev, ino: st.st_ino)
-            : nil
-        if let identity, watchedDirectory == identity { return }
-        watcher?.cancel()
-        watcher = nil
-        watchedDirectory = nil
-        let descriptor = open(directory.path, O_EVTONLY)
-        guard descriptor >= 0 else { return }
-        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor,
-                                                               eventMask: [.write, .rename, .delete, .extend, .attrib], queue: .main)
-        source.setEventHandler { [weak self] in
-            Task { @MainActor [weak self] in self?.requestSync(after: 2) }
+    /// Watches `devices/` for new Macs and each remote Mac's `snapshots/` and
+    /// `ops/` directories so incremental ops trigger immediate sync passes.
+    private func watchRemoteDirectories(layout: SyncLayout, remoteIDs: [UUID]) {
+        var targets: [URL] = [layout.devices]
+        for remoteID in remoteIDs {
+            targets.append(layout.deviceDirectory(remoteID))
+            targets.append(layout.deviceSnapshotsDirectory(remoteID))
+            targets.append(layout.deviceOpsDirectory(remoteID))
         }
-        source.setCancelHandler { close(descriptor) }
-        source.resume()
-        watcher = source
-        watchedDirectory = identity
+
+        let targetPaths = Set(targets.map(\.path))
+        for path in Array(watchers.keys) where !targetPaths.contains(path) {
+            watchers.removeValue(forKey: path)?.source.cancel()
+        }
+
+        for directory in targets {
+            var st = stat()
+            guard lstat(directory.path, &st) == 0 else {
+                watchers.removeValue(forKey: directory.path)?.source.cancel()
+                continue
+            }
+            let identity = WatchedDirectory(path: directory.path, dev: st.st_dev, ino: st.st_ino)
+            if watchers[directory.path]?.identity == identity { continue }
+            watchers.removeValue(forKey: directory.path)?.source.cancel()
+            let descriptor = open(directory.path, O_EVTONLY)
+            guard descriptor >= 0 else { continue }
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: descriptor,
+                eventMask: [.write, .rename, .delete, .extend, .attrib],
+                queue: .main
+            )
+            source.setEventHandler { [weak self] in
+                Task { @MainActor [weak self] in self?.requestSync(after: 2) }
+            }
+            source.setCancelHandler { close(descriptor) }
+            source.resume()
+            watchers[directory.path] = (identity, source)
+        }
+    }
+
+    private func cancelAllWatchers() {
+        for (_, entry) in watchers {
+            entry.source.cancel()
+        }
+        watchers.removeAll()
     }
 
     private func persist() {

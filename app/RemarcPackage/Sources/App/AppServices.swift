@@ -11,11 +11,21 @@ import Combine
 final class AppServices {
     static let shared = AppServices()
     let comments: CommentStore
-    lazy var cloudSync = CloudSyncManager(documents: comments, imagesDidChange: { paths in
-        for path in paths where path.hasSuffix(".png") && !path.hasSuffix(".base.png") {
-            StoredImageRevisionCenter.shared.bump(path)
+    lazy var cloudSync = CloudSyncManager(
+        documents: comments,
+        imagesDidChange: { paths in
+            for path in paths where path.hasSuffix(".png") && !path.hasSuffix(".base.png") {
+                StoredImageRevisionCenter.shared.bump(path)
+            }
+        },
+        renderAnnotatedImage: { basePNGData, marksVersion, marksItemsJSON in
+            try AnnotationMarkStore.renderSyncedImage(
+                basePNGData: basePNGData,
+                marksVersion: marksVersion,
+                marksItemsJSON: marksItemsJSON
+            )
         }
-    })
+    )
     lazy var capture = ScreenCaptureCoordinator(composer: { CommentInputController.shared })
 
     private init() {

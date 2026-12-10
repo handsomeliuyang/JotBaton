@@ -3,6 +3,7 @@ import CoreUI
 import Foundation
 import CoreGraphics
 import CryptoKit
+import ImageIO
 
 /// Durable storage for re-editable annotations.
 ///
@@ -140,6 +141,39 @@ public enum AnnotationMarkStore {
         guard let url = try? ownedURL(for: relativePath),
               let data = try? Data(contentsOf: url) else { return nil }
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Reconstructs the flattened PNG and local `.marks.json` bytes from a synced
+    /// editing base PNG and canonical inline marks payload.
+    public static func renderSyncedImage(
+        basePNGData: Data,
+        marksVersion: Int,
+        marksItemsJSON: String
+    ) throws -> (flattenedPNG: Data, marksJSON: Data) {
+        guard marksVersion <= currentVersion else {
+            throw AnnotationExporter.ExportError.writeFailed("Unsupported annotation marks version \(marksVersion)")
+        }
+        guard let source = CGImageSourceCreateWithData(basePNGData as CFData, nil),
+              let base = CGImageSourceCreateImageAtIndex(source, 0, [
+                  kCGImageSourceShouldCache: true
+              ] as CFDictionary) else {
+            throw AnnotationExporter.ExportError.encodeFailed
+        }
+        let items = try JSONDecoder().decode([AnnotationItem].self, from: Data(marksItemsJSON.utf8))
+        let pixelSize = CGSize(width: base.width, height: base.height)
+        let composite = try AnnotationRenderer.render(
+            base: base, items: items, pixelSize: pixelSize,
+            filters: AnnotationFilterCache(), scale: 1
+        )
+        let flattenedPNG = try AnnotationExporter.pngData(from: composite)
+        let fingerprint = SHA256.hash(data: flattenedPNG)
+            .map { String(format: "%02x", $0) }.joined()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let marksJSON = try encoder.encode(
+            Document(version: marksVersion, imageFingerprint: fingerprint, items: items)
+        )
+        return (flattenedPNG, marksJSON)
     }
 
     // MARK: - Writing

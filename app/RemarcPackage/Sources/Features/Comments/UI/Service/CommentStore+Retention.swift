@@ -159,7 +159,81 @@ extension CommentStore {
         return orphansBefore - state.orphanedImages.count
     }
 
-    func pruneExpiredHistory() {
+    static let localImageSweepGracePeriod: TimeInterval = 24 * 60 * 60
+    static let historyRetentionCheckInterval: TimeInterval = 60 * 60
+
+    func startHistoryRetentionTimer() {
+        historyRetentionTimer?.invalidate()
+        historyRetentionTimer = Timer.scheduledTimer(withTimeInterval: Self.historyRetentionCheckInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.pruneExpiredHistory()
+            }
+        }
+    }
+
+    /// Safely sweeps untracked Remarc-managed image files in the default app-owned
+    /// `images/` directory that are not referenced by any comment (active or history),
+    /// orphan retry queue, or active capture lease, and are older than `gracePeriod`.
+    @discardableResult
+    static func sweepUnreferencedLocalImages(
+        in state: AppState,
+        directory: URL = ScreenshotStorage.defaultDirectory,
+        gracePeriod: TimeInterval = localImageSweepGracePeriod,
+        now: Date = Date(),
+        protectedLeasePaths: Set<String>? = nil
+    ) -> Int {
+        let canonical = directory.standardizedFileURL
+        guard canonical.resolvingSymlinksInPath().path == canonical.path else { return 0 }
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .creationDateKey, .contentModificationDateKey]
+        guard let urls = try? fm.contentsOfDirectory(at: canonical, includingPropertiesForKeys: keys) else {
+            return 0
+        }
+
+        var referencedURLs = Set<URL>()
+        for comment in state.comments {
+            if let path = comment.type.imagePath {
+                referencedURLs.insert(resolveImagePath(path).standardizedFileURL)
+            }
+            for path in comment.attachments {
+                referencedURLs.insert(resolveImagePath(path).standardizedFileURL)
+            }
+        }
+        for orphan in state.orphanedImages {
+            referencedURLs.insert(resolveImagePath(orphan.path).standardizedFileURL)
+        }
+        let leasePaths = protectedLeasePaths ?? Set(PreparedCaptureLeaseRegistry.currentLeases().map(\.path))
+        for path in leasePaths {
+            referencedURLs.insert(resolveImagePath(path).standardizedFileURL)
+        }
+
+        let cutoff = now.addingTimeInterval(-gracePeriod)
+        var removed = 0
+        for url in urls {
+            let name = url.lastPathComponent
+            guard name.hasSuffix(".png"), !name.hasSuffix(".base.png"),
+                  isRemarcManagedImageFilename(name) else { continue }
+            guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                  values.isSymbolicLink != true,
+                  values.isRegularFile == true else { continue }
+            let normalized = url.standardizedFileURL
+            guard !referencedURLs.contains(normalized) else { continue }
+            guard let timestamp = [values.creationDate, values.contentModificationDate].compactMap({ $0 }).max(),
+                  timestamp <= cutoff else { continue }
+            do {
+                try AnnotationMarkStore.deleteImageFamily(normalized.path)
+                removed += 1
+            } catch {
+                debugLog("CommentStore: Could not sweep unreferenced local image \(name) - \(error)")
+            }
+        }
+        if removed > 0 {
+            debugLog("CommentStore: Swept \(removed) unreferenced local image family(s)")
+        }
+        return removed
+    }
+
+    func pruneExpiredHistory(scheduleSaveIfChanged: Bool = true) {
         let historyRetention = SettingsManager.shared.historyRetentionDays
         let now = Date()
         let historyCutoff = Calendar.current.date(byAdding: .day, value: -historyRetention, to: now) ?? now
@@ -168,16 +242,18 @@ extension CommentStore {
         let sessionsBefore = appState.sessions.count
         let orphansRemoved = Self.pruneExpiredHistory(&appState, before: historyCutoff)
 
-        // Sweep up pairs stranded by an older build or by a delete that failed
-        // partway. Without this, sidecars orphaned before deleteImageFamily
-        // existed would never be collected by anything.
+        // Sweep untracked leaked images older than 24h in our app-owned images folder,
+        // plus any sidecars whose primary PNG is already gone.
+        Self.sweepUnreferencedLocalImages(in: appState, now: now)
         AnnotationMarkStore.removeOrphanedSidecars()
 
         let commentsRemoved = commentsBefore - appState.comments.count
         let sessionsRemoved = sessionsBefore - appState.sessions.count
         if commentsRemoved > 0 || sessionsRemoved > 0 || orphansRemoved > 0 {
             debugLog("CommentStore: Pruned \(commentsRemoved) comments, \(sessionsRemoved) sessions, \(orphansRemoved) orphaned images")
-            scheduleSave()
+            if scheduleSaveIfChanged {
+                scheduleSave()
+            }
         }
     }
 }

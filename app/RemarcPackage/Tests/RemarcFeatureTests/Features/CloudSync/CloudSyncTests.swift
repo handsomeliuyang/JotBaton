@@ -1,6 +1,8 @@
 @testable import CorePlatform
+@testable import FeatureCapture
 @testable import FeatureComments
 @testable import FeatureCloudSync
+import CoreGraphics
 import Foundation
 import Combine
 import Testing
@@ -286,21 +288,109 @@ struct SyncAssetTests {
     @Test func fileContentsFollowTheSameThreeWayRuleAsFields() {
         let path = "images/\(UUID().uuidString).png"
         let all: Set<String> = [path]
-        #expect(SyncAssets.plan(local: [:], remote: [path: "new"], base: nil, referenced: all, localWinsTie: true) == [path: "new"])
-        #expect(SyncAssets.plan(local: [path: "old"], remote: [path: "new"], base: [path: "old"], referenced: all, localWinsTie: true) == [path: "new"])
-        #expect(SyncAssets.plan(local: [path: "mine"], remote: [path: "old"], base: [path: "old"], referenced: all, localWinsTie: false).isEmpty)
-        #expect(SyncAssets.plan(local: [path: "mine"], remote: [path: "theirs"], base: [path: "old"], referenced: all, localWinsTie: true).isEmpty)
-        #expect(SyncAssets.plan(local: [path: "mine"], remote: [path: "theirs"], base: [path: "old"], referenced: all, localWinsTie: false) == [path: "theirs"])
-        #expect(SyncAssets.plan(local: [:], remote: [path: "new"], base: nil, referenced: [], localWinsTie: true).isEmpty)
+        let old = SyncAssetDescriptor(blobDigest: SyncIO.digest(Data("old".utf8)))
+        let new = SyncAssetDescriptor(blobDigest: SyncIO.digest(Data("new".utf8)))
+        let mine = SyncAssetDescriptor(blobDigest: SyncIO.digest(Data("mine".utf8)))
+        let theirs = SyncAssetDescriptor(blobDigest: SyncIO.digest(Data("theirs".utf8)))
+        #expect(SyncAssets.plan(local: [:], remote: [path: new], base: nil, referenced: all, localWinsTie: true) == [path: new])
+        #expect(SyncAssets.plan(local: [path: old], remote: [path: new], base: [path: old], referenced: all, localWinsTie: true) == [path: new])
+        #expect(SyncAssets.plan(local: [path: mine], remote: [path: old], base: [path: old], referenced: all, localWinsTie: false).isEmpty)
+        #expect(SyncAssets.plan(local: [path: mine], remote: [path: theirs], base: [path: old], referenced: all, localWinsTie: true).isEmpty)
+        #expect(SyncAssets.plan(local: [path: mine], remote: [path: theirs], base: [path: old], referenced: all, localWinsTie: false) == [path: theirs])
+        #expect(SyncAssets.plan(local: [:], remote: [path: new], base: nil, referenced: [], localWinsTie: true).isEmpty)
     }
 
-    @Test func annotatedScreenshotsBringTheirEditingFiles() {
-        let stem = "images/\(UUID().uuidString)"
+    @Test func onlyActiveCommentsPinCloudImages() {
+        let activeStem = "images/\(UUID().uuidString)"
+        let deletedStem = "images/\(UUID().uuidString)"
         let session = Session(name: "S")
-        let comment = Comment(type: .screenshot(imagePath: "\(stem).png"), commentText: "", source: "test",
+        let active = Comment(type: .screenshot(imagePath: "\(activeStem).png"), commentText: "", source: "test",
+                             appBundleID: nil, sessionID: session.id)
+        let deleted = Comment(type: .screenshot(imagePath: "\(deletedStem).png"), commentText: "", source: "test",
+                              appBundleID: nil, sessionID: session.id, isDeleted: true, deletedAt: Date())
+        #expect(SyncAssets.activeImagePaths(referencedBy: AppState(sessions: [session], comments: [active, deleted]))
+                == ["\(activeStem).png"])
+    }
+
+    @Test func annotatedScreenshotUploadsOneBaseBlobInlinesMarksAndRendersWithoutPingPong() throws {
+        let rootA = FileManager.default.temporaryDirectory.appendingPathComponent("AnnotSyncA-\(UUID())")
+        let rootB = FileManager.default.temporaryDirectory.appendingPathComponent("AnnotSyncB-\(UUID())")
+        let cloud = FileManager.default.temporaryDirectory.appendingPathComponent("AnnotSyncCloud-\(UUID())")
+        try FileManager.default.createDirectory(at: rootA.appendingPathComponent("images"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootB.appendingPathComponent("images"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: rootA)
+            try? FileManager.default.removeItem(at: rootB)
+            try? FileManager.default.removeItem(at: cloud)
+        }
+
+        // Create a real 32x32 base PNG + vector mark + flattened PNG on Mac A.
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let ctx = try #require(CGContext(data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
+                                         space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.setFillColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+        let baseImage = try #require(ctx.makeImage())
+        let basePNG = try AnnotationExporter.pngData(from: baseImage)
+        let items = [AnnotationItem(payload: .rect(CGRect(x: 4, y: 4, width: 16, height: 16)),
+                                    ink: AnnotationInk(red: 1, green: 0, blue: 0, alpha: 1), strokeWidth: 2)]
+        let renderedImage = try AnnotationRenderer.render(
+            base: baseImage, items: items, pixelSize: CGSize(width: 32, height: 32),
+            filters: AnnotationFilterCache(), scale: 1
+        )
+        let flattenedPNG = try AnnotationExporter.pngData(from: renderedImage)
+        let flatDigest = SyncIO.digest(flattenedPNG)
+        let marksDoc = AnnotationMarkStore.Document(imageFingerprint: flatDigest, items: items)
+        let marksData = try JSONEncoder().encode(marksDoc)
+
+        let path = "images/\(UUID().uuidString).png"
+        try flattenedPNG.write(to: rootA.appendingPathComponent(path))
+        try basePNG.write(to: rootA.appendingPathComponent(SyncAssets.basePath(for: path)))
+        try marksData.write(to: rootA.appendingPathComponent(SyncAssets.marksPath(for: path)))
+
+        let session = Session(name: "S")
+        let comment = Comment(type: .screenshot(imagePath: path), commentText: "Annotated", source: "test",
                               appBundleID: nil, sessionID: session.id)
-        #expect(SyncAssets.files(referencedBy: AppState(sessions: [session], comments: [comment]))
-                == ["\(stem).png", "\(stem).base.png", "\(stem).marks.json"])
+        let state = AppState(sessions: [session], comments: [comment])
+
+        let layout = SyncLayout(folder: cloud)
+        try layout.prepare()
+        let provider = LocalFolderStorageProvider(base: cloud)
+
+        var cacheA: [String: SyncAssets.CachedDigest] = [:]
+        let manifestA = SyncAssets.manifest(for: state, root: rootA, cache: &cacheA)
+        let descA = try #require(manifestA[path])
+        #expect(descA.isAnnotated)
+        #expect(descA.blobDigest == SyncIO.digest(basePNG))
+        #expect(descA.marksVersion == AnnotationMarkStore.currentVersion)
+
+        try SyncAssets.upload(manifestA, root: rootA, layout: layout, provider: provider)
+        // Exactly ONE blob in cloud (base.png only; no .png or .marks.json blob).
+        let cloudBlobs = try provider.listBlobs(layout)
+        #expect(cloudBlobs.map(\.digest) == [SyncIO.digest(basePNG)])
+
+        // Mac B installs from that single blob and renders flattened PNG locally.
+        let waiting = try SyncAssets.install(
+            manifestA,
+            root: rootB,
+            layout: layout,
+            provider: provider,
+            renderAnnotatedImage: { baseData, version, itemsJSON in
+                try AnnotationMarkStore.renderSyncedImage(
+                    basePNGData: baseData, marksVersion: version, marksItemsJSON: itemsJSON
+                )
+            }
+        )
+        #expect(waiting.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: rootB.appendingPathComponent(path).path))
+        #expect(try Data(contentsOf: rootB.appendingPathComponent(SyncAssets.basePath(for: path))) == basePNG)
+        #expect(FileManager.default.fileExists(atPath: rootB.appendingPathComponent(SyncAssets.marksPath(for: path)).path))
+
+        // Mac B's computed descriptor must match Mac A's identically (no cross-Mac ping-pong).
+        var cacheB: [String: SyncAssets.CachedDigest] = [:]
+        let manifestB = SyncAssets.manifest(for: state, root: rootB, cache: &cacheB)
+        #expect(manifestB == manifestA)
     }
 
     @Test func unreferencedBlobSelectionRequiresReadableDevicesNoReferenceAndGracePeriod() {
@@ -375,34 +465,129 @@ final class SyncFileTests {
 
     deinit { try? FileManager.default.removeItem(at: directory) }
 
-    private func file(_ id: UUID) -> SyncDeviceFile {
+    private func snapshot(_ id: UUID, seq: UInt64 = 1) -> SyncDeviceSnapshot {
         let session = Session(name: "S")
         let comment = Comment(type: .quickNote, commentText: "Hi", source: "test", appBundleID: nil, sessionID: session.id)
-        return SyncDeviceFile(deviceID: id, deviceName: "Office", writtenAt: Date(timeIntervalSince1970: 5),
-                              state: AppState(sessions: [session], comments: [comment]), assets: [:])
+        return SyncDeviceSnapshot(deviceID: id, deviceName: "Office", seq: seq, writtenAt: Date(timeIntervalSince1970: 5),
+                                  state: AppState(sessions: [session], comments: [comment]), assets: [:])
     }
 
-    @Test func deviceFilesRoundTripAndEvictedOnesAreListed() throws {
+    @Test func deviceSnapshotsAndOpsRoundTripAndEvictedFilesAreListed() throws {
         let id = UUID()
-        let written = file(id)
-        try SyncCloud.write(written, layout: layout)
+        let written = snapshot(id, seq: 1)
+        try SyncCloud.writeSnapshot(written, layout: layout)
         let evicted = UUID()
-        try Data().write(to: layout.devices.appendingPathComponent(".\(evicted.uuidString).json.icloud"))
+        try layout.prepareDevice(evicted)
+        try Data().write(to: layout.deviceSnapshotsDirectory(evicted).appendingPathComponent(".00000001.json.icloud"))
         #expect(Set(try SyncCloud.listDevices(layout)) == [id, evicted])
-        #expect(SyncCloud.load(id, layout: layout) == .file(written))
+        #expect(SyncCloud.loadDevice(id, base: nil, layout: layout) == .snapshot(written, fromCache: false))
+        // Cached base at the same seq skips reading cloud files.
+        #expect(SyncCloud.loadDevice(id, base: written, layout: layout) == .snapshot(written, fromCache: true))
+        #expect(SyncCloud.loadDevice(evicted, base: nil, layout: layout) == .waiting)
+    }
+
+    @Test func incrementalOpOnlyEncodesChangedCardAndAppliesWithoutRereadingSnapshot() throws {
+        let id = UUID()
+        let session = Session(name: "S")
+        let c1 = Comment(type: .quickNote, commentText: "Unchanged 1", source: "test", appBundleID: nil, sessionID: session.id)
+        let c2 = Comment(type: .quickNote, commentText: "Original 2", source: "test", appBundleID: nil, sessionID: session.id)
+        let provider = LocalFolderStorageProvider(base: directory)
+
+        let first = try SyncCloud.publish(
+            previous: nil,
+            currentState: AppState(sessions: [session], comments: [c1, c2]),
+            currentAssets: [:],
+            deviceID: id,
+            deviceName: "Mac A",
+            now: Date(timeIntervalSince1970: 10),
+            layout: layout,
+            provider: provider
+        )
+        #expect(first.didWrite && first.wroteSnapshot && first.snapshot.seq == 1)
+
+        // Edit only c2: publisher must emit a tiny op containing ONLY c2, without touching snapshots/.
+        var editedC2 = c2
+        editedC2.commentText = "Edited 2"
+        editedC2.updatedAt = Date(timeIntervalSince1970: 20)
+        let second = try SyncCloud.publish(
+            previous: first.snapshot,
+            currentState: AppState(sessions: [session], comments: [c1, editedC2]),
+            currentAssets: [:],
+            deviceID: id,
+            deviceName: "Mac A",
+            now: Date(timeIntervalSince1970: 20),
+            layout: layout,
+            provider: provider
+        )
+        #expect(second.didWrite && !second.wroteSnapshot && second.snapshot.seq == 2)
+        let ops = try provider.listOps(for: id, layout: layout)
+        #expect(ops.count == 1 && ops[0].seq == 2)
+        let opData = try Data(contentsOf: layout.opFile(id, filename: ops[0].filename))
+        let decodedOp = try JSONDecoder().decode(SyncDeviceOp.self, from: opData)
+        #expect(decodedOp.upsertedComments.map(\.id) == [c2.id])
+        #expect(decodedOp.upsertedSessions.isEmpty)
+
+        // Remote Mac holding base at seq 1 applies ONLY the op (even if snapshot.json is corrupted/unreadable).
+        try Data("not read on incremental fast path".utf8).write(to: layout.snapshotFile(id, seq: 1))
+        let loaded = SyncCloud.loadDevice(id, base: first.snapshot, layout: layout, provider: provider)
+        #expect(loaded == .snapshot(second.snapshot, fromCache: false))
+    }
+
+    @Test func compactionWritesNewSnapshotDeletesOldOpsAndAllowsOfflineCatchUp() throws {
+        let id = UUID()
+        let session = Session(name: "S")
+        var comment = Comment(type: .quickNote, commentText: "v1", source: "test", appBundleID: nil, sessionID: session.id)
+        let provider = LocalFolderStorageProvider(base: directory)
+
+        let p1 = try SyncCloud.publish(previous: nil, currentState: AppState(sessions: [session], comments: [comment]),
+                                       currentAssets: [:], deviceID: id, deviceName: "Mac A",
+                                       now: Date(timeIntervalSince1970: 10), layout: layout, provider: provider,
+                                       compactionOpThreshold: 3)
+        #expect(p1.wroteSnapshot && p1.snapshot.seq == 1)
+
+        comment.commentText = "v2"
+        let p2 = try SyncCloud.publish(previous: p1.snapshot, currentState: AppState(sessions: [session], comments: [comment]),
+                                       currentAssets: [:], deviceID: id, deviceName: "Mac A",
+                                       now: Date(timeIntervalSince1970: 20), layout: layout, provider: provider,
+                                       compactionOpThreshold: 3)
+        #expect(!p2.wroteSnapshot && p2.snapshot.seq == 2)
+
+        comment.commentText = "v3"
+        let p3 = try SyncCloud.publish(previous: p2.snapshot, currentState: AppState(sessions: [session], comments: [comment]),
+                                       currentAssets: [:], deviceID: id, deviceName: "Mac A",
+                                       now: Date(timeIntervalSince1970: 30), layout: layout, provider: provider,
+                                       compactionOpThreshold: 3)
+        #expect(!p3.wroteSnapshot && p3.snapshot.seq == 3)
+        #expect(try provider.listOps(for: id, layout: layout).count == 2)
+
+        // 3rd op triggers compaction (existingOps.count + 1 == 3): writes snapshots/00000004.json & cleans old files.
+        comment.commentText = "v4"
+        let p4 = try SyncCloud.publish(previous: p3.snapshot, currentState: AppState(sessions: [session], comments: [comment]),
+                                       currentAssets: [:], deviceID: id, deviceName: "Mac A",
+                                       now: Date(timeIntervalSince1970: 40), layout: layout, provider: provider,
+                                       compactionOpThreshold: 3)
+        #expect(p4.wroteSnapshot && p4.snapshot.seq == 4)
+        #expect(try provider.listSnapshots(for: id, layout: layout).map(\.seq) == [4])
+        #expect(try provider.listOps(for: id, layout: layout).isEmpty)
+
+        // An offline Mac still at base seq 1 seamlessly catches up from snapshot 4.
+        let caughtUp = SyncCloud.loadDevice(id, base: p1.snapshot, layout: layout, provider: provider)
+        #expect(caughtUp == .snapshot(p4.snapshot, fromCache: false))
     }
 
     @Test func aFileClaimingAnotherDeviceOrANewerFormatIsNotMerged() throws {
         let id = UUID()
-        try SyncCloud.write(file(id), layout: layout)
-        try FileManager.default.moveItem(at: layout.deviceFile(id), to: layout.deviceFile(UUID(uuidString: "00000000-0000-0000-0000-000000000001")!))
-        #expect(SyncCloud.load(UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, layout: layout) == .invalid)
+        try SyncCloud.writeSnapshot(snapshot(id), layout: layout)
+        let other = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+        try layout.prepareDevice(other)
+        try FileManager.default.moveItem(at: layout.snapshotFile(id, seq: 1), to: layout.snapshotFile(other, seq: 1))
+        #expect(SyncCloud.loadDevice(other, base: nil, layout: layout) == .invalid)
 
         let newer = UUID()
-        var future = file(newer)
-        future.formatVersion = SyncDeviceFile.currentFormat + 1
-        try SyncCloud.write(future, layout: layout)
-        #expect(SyncCloud.load(newer, layout: layout) == .newerFormat(deviceName: "Office"))
+        var future = snapshot(newer)
+        future.formatVersion = SyncFormat.currentVersion + 1
+        try SyncCloud.writeSnapshot(future, layout: layout)
+        #expect(SyncCloud.loadDevice(newer, base: nil, layout: layout) == .newerFormat(deviceName: "Office"))
     }
 
     @Test func syncSubdirectoriesCannotRedirectToAnotherChannel() throws {
@@ -420,7 +605,7 @@ final class SyncFileTests {
     }
 
     @Test func contentDigestIgnoresWriteTimeButNotContent() {
-        let original = file(UUID())
+        let original = snapshot(UUID())
         var rewritten = original
         rewritten.writtenAt = .distantFuture
         #expect(rewritten.contentDigest == original.contentDigest)
@@ -663,9 +848,13 @@ struct CloudSyncManagerTests {
                 documents.appState = edited
             }
             try await Task.sleep(for: .milliseconds(200))
-            let data = try Data(contentsOf: layout.deviceFile(manager.deviceID))
-            let published = try JSONDecoder().decode(SyncDeviceFile.self, from: data)
+            let loaded = SyncCloud.loadDevice(manager.deviceID, base: nil, layout: layout)
+            guard case .snapshot(let published, _) = loaded else {
+                Issue.record("Expected published snapshot/op for local device")
+                return
+            }
             #expect(published.state.comments[0].commentText == "A real edit")
+            #expect(published.seq == 2)
             #expect(documents.readCount > completed)
         }
     }
@@ -691,11 +880,14 @@ struct CloudSyncManagerTests {
                 try await Task.sleep(for: .milliseconds(100))
             }
             #expect(manager.lastSuccessAt != previousSuccess)
-            let data = try Data(contentsOf: layout.deviceFile(manager.deviceID))
-            let published = try JSONDecoder().decode(SyncDeviceFile.self, from: data)
+            let loaded = SyncCloud.loadDevice(manager.deviceID, base: nil, layout: layout)
+            guard case .snapshot(let published, _) = loaded else {
+                Issue.record("Expected published snapshot for local device")
+                return
+            }
             let digest = SyncIO.digest(replacement)
             #expect(documents.appState == unchanged)
-            #expect(published.assets[path] == digest)
+            #expect(published.assets[path] == SyncAssetDescriptor(blobDigest: digest))
             #expect(try Data(contentsOf: layout.blob(digest)) == replacement)
         }
     }
@@ -703,13 +895,14 @@ struct CloudSyncManagerTests {
     @Test func aLocallyWinningConflictStillRetainsTheOtherVersion() async throws {
         try await withManager { manager, documents, root, layout in
             let remoteID = UUID()
-            let original = SyncDeviceFile(deviceID: remoteID, deviceName: "Other Mac", writtenAt: Date(),
-                                          state: documents.appState, assets: [:])
+            let original = SyncDeviceSnapshot(deviceID: remoteID, deviceName: "Other Mac", seq: 1, writtenAt: Date(),
+                                              state: documents.appState, assets: [:])
             try SyncLocalStore.saveBase(original, in: root)
             var remote = original
+            remote.seq = 2
             remote.state.comments[0].commentText = "Remote alternative"
             remote.state.comments[0].updatedAt = Date(timeIntervalSince1970: 110)
-            try SyncCloud.write(remote, layout: layout)
+            try SyncCloud.writeSnapshot(remote, layout: layout)
             documents.appState.comments[0].commentText = "Local winner"
             documents.appState.comments[0].updatedAt = Date(timeIntervalSince1970: 120)
             manager.enable()
@@ -727,7 +920,7 @@ struct CloudSyncManagerTests {
             documents.beforeRead = { manager.disable() }
             manager.enable()
             await manager.syncNow()
-            #expect(!SyncCloud.exists(layout.deviceFile(manager.deviceID)))
+            #expect(try ICloudStorageProvider().listSnapshots(for: manager.deviceID, layout: layout).isEmpty)
             #expect(manager.folder == nil && manager.issue == nil)
             #expect(manager.health == .off)
         }
@@ -735,16 +928,16 @@ struct CloudSyncManagerTests {
 
     @Test func disablingBeforeTheDocumentTransactionPreventsApplyingRemoteEdits() async throws {
         try await withManager { manager, documents, _, layout in
-            var remote = SyncDeviceFile(deviceID: UUID(), deviceName: "Other Mac", writtenAt: Date(),
-                                        state: documents.appState, assets: [:])
+            var remote = SyncDeviceSnapshot(deviceID: UUID(), deviceName: "Other Mac", seq: 1, writtenAt: Date(),
+                                            state: documents.appState, assets: [:])
             remote.state.comments[0].commentText = "Remote edit"
             remote.state.comments[0].updatedAt = Date(timeIntervalSince1970: 120)
-            try SyncCloud.write(remote, layout: layout)
+            try SyncCloud.writeSnapshot(remote, layout: layout)
             documents.beforeCommit = { manager.disable() }
             manager.enable()
             await manager.syncNow()
             #expect(documents.appState.comments[0].commentText == "Original")
-            #expect(!SyncCloud.exists(layout.deviceFile(manager.deviceID)))
+            #expect(try ICloudStorageProvider().listSnapshots(for: manager.deviceID, layout: layout).isEmpty)
             #expect(manager.folder == nil && manager.issue == nil)
         }
     }
@@ -789,7 +982,7 @@ struct CloudSyncManagerTests {
         await manager.syncNow()
         #expect(manager.lastSuccessAt != nil)
         #expect(manager.issue == nil)
-        #expect(SyncCloud.exists(SyncLayout(folder: cloud).deviceFile(manager.deviceID)))
+        #expect(!((try ICloudStorageProvider().listSnapshots(for: manager.deviceID, layout: SyncLayout(folder: cloud))).isEmpty))
     }
 
     @Test func downloadedImagesNotifyTheApplication() async throws {
@@ -816,8 +1009,9 @@ struct CloudSyncManagerTests {
         let bytes = Data("downloaded image bytes".utf8)
         let digest = SyncIO.digest(bytes)
         try bytes.write(to: layout.blob(digest))
-        try SyncCloud.write(SyncDeviceFile(deviceID: UUID(), deviceName: "Other Mac", writtenAt: Date(),
-                                          state: documents.appState, assets: [path: digest]), layout: layout)
+        try SyncCloud.writeSnapshot(SyncDeviceSnapshot(deviceID: UUID(), deviceName: "Other Mac", seq: 1, writtenAt: Date(),
+                                                       state: documents.appState,
+                                                       assets: [path: SyncAssetDescriptor(blobDigest: digest)]), layout: layout)
         manager.enable()
         await manager.syncNow()
         #expect(try Data(contentsOf: root.appendingPathComponent(path)) == bytes)
@@ -905,17 +1099,19 @@ struct CloudSyncManagerTests {
 
         manager.enable()
         await manager.syncNow()
-        let iCloudDeviceFile = SyncLayout(folder: iCloudDir).deviceFile(manager.deviceID)
-        #expect(FileManager.default.fileExists(atPath: iCloudDeviceFile.path))
+        let iCloudSnapshots = try ICloudStorageProvider().listSnapshots(for: manager.deviceID, layout: SyncLayout(folder: iCloudDir))
+        #expect(!iCloudSnapshots.isEmpty)
 
         // Switch to local folder without changing the local document.
         try manager.setLocalFolder(localDir, storeBookmark: false)
         await manager.syncNow()
 
-        let localDeviceFile = SyncLayout(folder: localDir.appendingPathComponent("JotBaton")).deviceFile(manager.deviceID)
-        #expect(FileManager.default.fileExists(atPath: localDeviceFile.path))
-        // Old iCloud file is preserved untouched.
-        #expect(FileManager.default.fileExists(atPath: iCloudDeviceFile.path))
+        let localSnapshots = try LocalFolderStorageProvider(base: localDir).listSnapshots(
+            for: manager.deviceID, layout: SyncLayout(folder: localDir.appendingPathComponent("JotBaton"))
+        )
+        #expect(!localSnapshots.isEmpty)
+        // Old iCloud snapshot is preserved untouched.
+        #expect(try ICloudStorageProvider().listSnapshots(for: manager.deviceID, layout: SyncLayout(folder: iCloudDir)) == iCloudSnapshots)
 
         // Disabling keeps the chosen local folder for quick re-enabling.
         manager.disable()
@@ -937,6 +1133,12 @@ struct CloudSyncManagerTests {
             func availability(_ url: URL) -> SyncFileAvailability { remoteAvailability }
             func listDevices(_ layout: SyncLayout) throws -> [UUID] {
                 try LocalFolderStorageProvider(base: folder).listDevices(layout)
+            }
+            func listSnapshots(for deviceID: UUID, layout: SyncLayout) throws -> [SyncSeqFileEntry] {
+                try LocalFolderStorageProvider(base: folder).listSnapshots(for: deviceID, layout: layout)
+            }
+            func listOps(for deviceID: UUID, layout: SyncLayout) throws -> [SyncSeqFileEntry] {
+                try LocalFolderStorageProvider(base: folder).listOps(for: deviceID, layout: layout)
             }
             func listBlobs(_ layout: SyncLayout) throws -> [SyncBlobEntry] {
                 try LocalFolderStorageProvider(base: folder).listBlobs(layout)
@@ -970,9 +1172,9 @@ struct CloudSyncManagerTests {
         let session = Session(name: "Project")
         let remoteComment = Comment(type: .quickNote, commentText: "From Drive", source: "test", appBundleID: nil, sessionID: session.id)
         let remoteID = UUID()
-        try SyncCloud.write(SyncDeviceFile(deviceID: remoteID, deviceName: "Office", writtenAt: Date(),
-                                           state: AppState(sessions: [session], comments: [remoteComment]), assets: [:]),
-                            layout: layout, provider: stub)
+        try SyncCloud.writeSnapshot(SyncDeviceSnapshot(deviceID: remoteID, deviceName: "Office", seq: 1, writtenAt: Date(),
+                                                       state: AppState(sessions: [session], comments: [remoteComment]), assets: [:]),
+                                    layout: layout, provider: stub)
 
         let docs = Documents(AppState(sessions: [session], comments: []))
         let manager = CloudSyncManager(documents: docs, root: root, defaults: defaults,
@@ -1020,8 +1222,9 @@ struct CloudSyncManagerTests {
         }
 
         let t0 = Date()
-        let fiveDaysAgo = t0.addingTimeInterval(-5 * 24 * 60 * 60)
-        let oneDayAgo = t0.addingTimeInterval(-24 * 60 * 60)
+        let twoDaysAgo = t0.addingTimeInterval(-2 * 24 * 60 * 60)
+        let twoHoursAgo = t0.addingTimeInterval(-2 * 60 * 60)
+        let twentyDaysAgo = t0.addingTimeInterval(-20 * 24 * 60 * 60)
         let clock = ClockBox(t0)
 
         let session = Session(name: "Project")
@@ -1039,59 +1242,81 @@ struct CloudSyncManagerTests {
         let layout = SyncLayout(folder: cloud)
         try layout.prepare()
 
-        let oldUnusedDigest = try writeBlob(Data("old-unused".utf8), to: layout, dated: fiveDaysAgo)
-        let freshUnusedDigest = try writeBlob(Data("fresh-unused".utf8), to: layout, dated: oneDayAgo)
-        let localImageDigest = try writeBlob(localImageBytes, to: layout, dated: fiveDaysAgo)
+        let oldUnusedDigest = try writeBlob(Data("old-unused".utf8), to: layout, dated: twoDaysAgo)
+        let freshUnusedDigest = try writeBlob(Data("fresh-unused".utf8), to: layout, dated: twoHoursAgo)
+        let localImageDigest = try writeBlob(localImageBytes, to: layout, dated: twoDaysAgo)
         let remoteImagePath = "images/\(UUID().uuidString).png"
         let remoteImageBytes = Data("remote-referenced-image".utf8)
-        let remoteImageDigest = try writeBlob(remoteImageBytes, to: layout, dated: fiveDaysAgo)
+        let remoteImageDigest = try writeBlob(remoteImageBytes, to: layout, dated: twoDaysAgo)
+        let staleOnlyImagePath = "images/\(UUID().uuidString).png"
+        let staleOnlyImageDigest = try writeBlob(Data("stale-device-image".utf8), to: layout, dated: twoDaysAgo)
 
         let remoteComment = Comment(type: .screenshot(imagePath: remoteImagePath), commentText: "Remote", source: "test",
                                     appBundleID: nil, sessionID: session.id)
-        let readableRemote = SyncDeviceFile(deviceID: UUID(), deviceName: "Office", writtenAt: t0,
-                                            state: AppState(sessions: [session], comments: [remoteComment]),
-                                            assets: [remoteImagePath: remoteImageDigest])
-        try SyncCloud.write(readableRemote, layout: layout)
+        let readableRemote = SyncDeviceSnapshot(deviceID: UUID(), deviceName: "Office", seq: 1, writtenAt: t0,
+                                                state: AppState(sessions: [session], comments: [remoteComment]),
+                                                assets: [remoteImagePath: SyncAssetDescriptor(blobDigest: remoteImageDigest)])
+        try SyncCloud.writeSnapshot(readableRemote, layout: layout)
 
-        // With a newer-format or corrupt device file present, cleanup must skip completely.
+        // A stale device (> 14 days inactive) does NOT pin blobs that no active device references.
+        let staleComment = Comment(type: .screenshot(imagePath: staleOnlyImagePath), commentText: "Stale", source: "test",
+                                   appBundleID: nil, sessionID: session.id, isDeleted: true, deletedAt: twentyDaysAgo)
+        let staleRemote = SyncDeviceSnapshot(deviceID: UUID(), deviceName: "Old MacBook", seq: 1, writtenAt: twentyDaysAgo,
+                                             state: AppState(sessions: [session], comments: [staleComment]),
+                                             assets: [staleOnlyImagePath: SyncAssetDescriptor(blobDigest: staleOnlyImageDigest)])
+        try SyncCloud.writeSnapshot(staleRemote, layout: layout)
+
+        // With a newer-format or corrupt device present, cleanup must skip completely.
         let newerID = UUID()
         var newer = readableRemote
         newer.deviceID = newerID
-        newer.formatVersion = SyncDeviceFile.currentFormat + 1
-        try SyncCloud.write(newer, layout: layout)
+        newer.formatVersion = SyncFormat.currentVersion + 1
+        try SyncCloud.writeSnapshot(newer, layout: layout)
 
         manager.enable()
         await manager.syncNow()
         #expect(FileManager.default.fileExists(atPath: layout.blob(oldUnusedDigest).path))
         #expect(try SyncLocalStore.loadRecord(in: root).lastBlobCleanupAt == nil)
 
-        // Corrupt device file also blocks cleanup.
-        try Data("corrupt json".utf8).write(to: layout.deviceFile(newerID))
+        // Corrupt snapshot also blocks cleanup.
+        try Data("corrupt json".utf8).write(to: layout.snapshotFile(newerID, seq: 1))
         await manager.syncNow()
         #expect(FileManager.default.fileExists(atPath: layout.blob(oldUnusedDigest).path))
         #expect(try SyncLocalStore.loadRecord(in: root).lastBlobCleanupAt == nil)
 
-        // Removing the unreadable device lets the first full pass clean old unreferenced blobs only.
-        try FileManager.default.removeItem(at: layout.deviceFile(newerID))
+        // Removing the unreadable device lets the first full pass clean old unreferenced blobs
+        // AND stale-device-only blobs while preserving active local/remote blobs and fresh blobs.
+        try FileManager.default.removeItem(at: layout.deviceDirectory(newerID))
         await manager.syncNow()
         #expect(!FileManager.default.fileExists(atPath: layout.blob(oldUnusedDigest).path))
+        #expect(!FileManager.default.fileExists(atPath: layout.blob(staleOnlyImageDigest).path))
         #expect(FileManager.default.fileExists(atPath: layout.blob(freshUnusedDigest).path))
         #expect(FileManager.default.fileExists(atPath: layout.blob(localImageDigest).path))
         #expect(FileManager.default.fileExists(atPath: layout.blob(remoteImageDigest).path))
+        #expect(manager.devices.first(where: { $0.id == staleRemote.deviceID })?.isStale == true)
         #expect(try SyncLocalStore.loadRecord(in: root).lastBlobCleanupAt == t0)
 
-        // Within 24 hours, cleanup is throttled.
-        clock.now = t0.addingTimeInterval(12 * 60 * 60)
-        let secondOldDigest = try writeBlob(Data("second-old-unused".utf8), to: layout, dated: fiveDaysAgo)
+        // Within 6 hours, automatic cleanup is throttled.
+        clock.now = t0.addingTimeInterval(3 * 60 * 60)
+        let secondOldDigest = try writeBlob(Data("second-old-unused".utf8), to: layout, dated: twoDaysAgo)
         await manager.syncNow()
         #expect(FileManager.default.fileExists(atPath: layout.blob(secondOldDigest).path))
         #expect(try SyncLocalStore.loadRecord(in: root).lastBlobCleanupAt == t0)
 
-        // After 24 hours, cleanup runs again and deletes the new expired orphan.
-        let nextRun = t0.addingTimeInterval(25 * 60 * 60)
-        clock.now = nextRun
-        await manager.syncNow()
+        // Explicit manual cleanup bypasses the 6h throttle and uses the 5-minute in-flight buffer
+        // (cleaning both secondOldDigest and freshUnusedDigest which is > 5 minutes old).
+        let manualOutcome = await manager.cleanupUnusedBlobsNow()
+        #expect(manualOutcome?.deletedCount == 2)
         #expect(!FileManager.default.fileExists(atPath: layout.blob(secondOldDigest).path))
+        #expect(!FileManager.default.fileExists(atPath: layout.blob(freshUnusedDigest).path))
+        #expect(manager.cloudBlobCount == 2)
+
+        // After 6+ hours, automatic cleanup runs again on the next sync pass.
+        let nextRun = t0.addingTimeInterval(10 * 60 * 60)
+        clock.now = nextRun
+        let thirdOldDigest = try writeBlob(Data("third-old-unused".utf8), to: layout, dated: twoDaysAgo)
+        await manager.syncNow()
+        #expect(!FileManager.default.fileExists(atPath: layout.blob(thirdOldDigest).path))
         #expect(try SyncLocalStore.loadRecord(in: root).lastBlobCleanupAt == nextRun)
     }
 }

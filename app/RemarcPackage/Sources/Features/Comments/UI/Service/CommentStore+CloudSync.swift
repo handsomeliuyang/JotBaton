@@ -10,6 +10,7 @@ extension CommentStore {
         await acquireDocumentSlot()
         defer { releaseDocumentSlot() }
         while backgroundSaveInFlight { try await Task.sleep(for: .milliseconds(10)) }
+        pruneExpiredHistory(scheduleSaveIfChanged: false)
         guard saveToDiskBlocking() else { throw CloudSyncError.message(L10n.tr("Could not save local changes. Please try again.")) }
         return appState
     }

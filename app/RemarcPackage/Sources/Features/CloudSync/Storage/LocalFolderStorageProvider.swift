@@ -201,10 +201,23 @@ package struct LocalFolderStorageProvider: StorageProvider {
     }
 
     package func listDevices(_ layout: SyncLayout) throws -> [UUID] {
-        try FileManager.default.contentsOfDirectory(atPath: layout.devices.path).compactMap { name in
-            guard !name.hasPrefix("."), name.hasSuffix(".json") else { return nil }
-            return UUID(uuidString: String(name.dropLast(5)))
-        }
+        try CloudFileStatus.listDeviceDirectories(in: layout.devices)
+    }
+
+    package func listSnapshots(for deviceID: UUID, layout: SyncLayout) throws -> [SyncSeqFileEntry] {
+        try CloudFileStatus.listSeqFiles(
+            in: layout.deviceSnapshotsDirectory(deviceID),
+            includeICloudPlaceholders: false,
+            requiresTag: false
+        )
+    }
+
+    package func listOps(for deviceID: UUID, layout: SyncLayout) throws -> [SyncSeqFileEntry] {
+        try CloudFileStatus.listSeqFiles(
+            in: layout.deviceOpsDirectory(deviceID),
+            includeICloudPlaceholders: false,
+            requiresTag: true
+        )
     }
 
     package func listBlobs(_ layout: SyncLayout) throws -> [SyncBlobEntry] {

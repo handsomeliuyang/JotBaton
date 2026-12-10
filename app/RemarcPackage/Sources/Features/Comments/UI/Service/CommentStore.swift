@@ -29,6 +29,9 @@ public final class CommentStore: ObservableObject {
     var resolvedDeletionCancellable: AnyCancellable?
     var inactiveSessionTimer: Timer?
     var inactiveSessionCancellable: AnyCancellable?
+    var historyRetentionTimer: Timer?
+    var historyRetentionCancellable: AnyCancellable?
+    var historyWakeCancellable: AnyCancellable?
     var completionUndoDeadlines: [UUID: Date] = [:]
 
     // MARK: - Document write serialization
@@ -126,8 +129,23 @@ public final class CommentStore: ObservableObject {
             scheduleSave()
         }
 
-        // Prune expired history on launch
+        // Prune expired history on launch, periodically, on wake, and when retention changes
         pruneExpiredHistory()
+        startHistoryRetentionTimer()
+
+        historyRetentionCancellable = SettingsManager.shared.$historyRetentionDays
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.pruneExpiredHistory()
+            }
+
+        historyWakeCancellable = NSWorkspace.shared.notificationCenter
+            .publisher(for: NSWorkspace.didWakeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.pruneExpiredHistory()
+            }
 
         // Auto-delete resolved comments on launch (catches expired while app was closed)
         autoDeleteResolvedComments()

@@ -216,6 +216,58 @@ final class ImageCleanupRetryTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: resolveImagePath(path).path))
     }
 
+    func testSweepUnreferencedLocalImagesDeletesOnlyOldUntrackedManagedFiles() throws {
+        let now = Date()
+        let twoDaysAgo = now.addingTimeInterval(-2 * 24 * 60 * 60)
+        let oneHourAgo = now.addingTimeInterval(-60 * 60)
+
+        let activePath = try writeNewScreenshotData(Data("active".utf8))
+        let historyPath = try writeNewScreenshotData(Data("history".utf8))
+        let orphanPath = try writeNewScreenshotData(Data("orphan".utf8))
+        let leasePath = try writeNewScreenshotData(Data("lease".utf8))
+        let freshUntracked = try writeNewScreenshotData(Data("fresh".utf8))
+        let oldUntracked = try writeNewScreenshotData(Data("old-leaked".utf8))
+        let oldUntrackedBase = resolveImagePath(AnnotationMarkStore.basePath(for: oldUntracked))
+        let oldUntrackedMarks = resolveImagePath(AnnotationMarkStore.marksPath(for: oldUntracked))
+        try Data("base".utf8).write(to: oldUntrackedBase)
+        try Data("marks".utf8).write(to: oldUntrackedMarks)
+
+        // Non-UUID file should never be swept.
+        let userFile = ScreenshotStorage.defaultDirectory.appendingPathComponent("custom-note.png")
+        try Data("user".utf8).write(to: userFile)
+
+        for path in [activePath, historyPath, orphanPath, leasePath, oldUntracked] {
+            let url = resolveImagePath(path)
+            try FileManager.default.setAttributes([.creationDate: twoDaysAgo, .modificationDate: twoDaysAgo], ofItemAtPath: url.path)
+        }
+        try FileManager.default.setAttributes([.creationDate: twoDaysAgo, .modificationDate: twoDaysAgo], ofItemAtPath: userFile.path)
+        try FileManager.default.setAttributes([.creationDate: oneHourAgo, .modificationDate: oneHourAgo],
+                                              ofItemAtPath: resolveImagePath(freshUntracked).path)
+
+        let active = FeatureComments.Comment(type: .screenshot(imagePath: activePath), commentText: "Active",
+                                             source: "Tests", appBundleID: nil, sessionID: UUID())
+        let history = FeatureComments.Comment(type: .screenshot(imagePath: historyPath), commentText: "History",
+                                              source: "Tests", appBundleID: nil, sessionID: UUID(),
+                                              isDeleted: true, deletedAt: oneHourAgo)
+        let state = AppState(comments: [active, history],
+                             orphanedImages: [OrphanedImage(path: orphanPath, deletedAt: oneHourAgo)])
+
+        let removed = CommentStore.sweepUnreferencedLocalImages(
+            in: state,
+            now: now,
+            protectedLeasePaths: [leasePath]
+        )
+
+        XCTAssertEqual(removed, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: resolveImagePath(oldUntracked).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldUntrackedBase.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldUntrackedMarks.path))
+        for kept in [resolveImagePath(activePath), resolveImagePath(historyPath), resolveImagePath(orphanPath),
+                     resolveImagePath(leasePath), resolveImagePath(freshUntracked), userFile] {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path), "Expected \(kept.lastPathComponent) to survive")
+        }
+    }
+
     private func configureCustomDirectory() throws -> URL {
         let directory = storage.url.appendingPathComponent("custom", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
