@@ -2,6 +2,18 @@
 
 Notable changes to Remarc. The [GitHub Releases page](https://github.com/handsomeliuyang/Remarc/releases) is the authoritative list going forward.
 
+## 1.2.56 - 2026-12-11
+
+### 修复
+
+- 检测云盘生成的重复同步目录（如 `sync-v4 2`、`devices 2`、`blobs 2` 与设备冲突副本）并在主窗口横幅、同步弹窗与设置页明确告警，同时忽略历史 `sync-v3` 目录 ([aa4c6e1](https://github.com/handsomeliuyang/JotBaton/commit/aa4c6e1581bc9de1ef666682cee84be723588c0e))
+- 延后 `sync-v4` 目录创建至实际发布写入前，并改用 `NSFileCoordinator` 协调刷新父目录与创建目录，减少多机同步时的目录竞争窗口 ([aa4c6e1](https://github.com/handsomeliuyang/JotBaton/commit/aa4c6e1581bc9de1ef666682cee84be723588c0e))
+- 将云盘冲突图片副本（如 `<digest> (1).blob`）纳入定时与手动云端清理流程，在主文件存在或无活跃引用且超过宽限期后安全回收 ([aa4c6e1](https://github.com/handsomeliuyang/JotBaton/commit/aa4c6e1581bc9de1ef666682cee84be723588c0e))
+
+[完整变更](https://github.com/handsomeliuyang/JotBaton/compare/v1.2.55...v1.2.56)
+
+<!-- remarc-release: {"base_tag": "v1.2.55", "build": "75", "source_sha": "aa4c6e1581bc9de1ef666682cee84be723588c0e"} -->
+
 ## 1.2.55 - 2026-12-10
 
 ### 新增
