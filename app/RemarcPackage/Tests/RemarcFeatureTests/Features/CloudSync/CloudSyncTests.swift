@@ -422,9 +422,11 @@ struct SyncAssetTests {
 struct SyncHealthTests {
     private let now = Date(timeIntervalSince1970: 10_000)
 
-    private func health(issue: CloudSyncIssue? = nil, newer: String? = nil, waiting: Int = 0, waitingFor: TimeInterval = 0,
+    private func health(issue: CloudSyncIssue? = nil, newer: String? = nil, duplicateFolders: [String] = [],
+                        waiting: Int = 0, waitingFor: TimeInterval = 0,
                         unsyncedFor: TimeInterval? = nil, conflicts: Int = 0, syncing: Bool = false) -> SyncHealth {
-        SyncHealth.evaluate(enabled: true, syncing: syncing, issue: issue, newerFormatDevice: newer, waitingCount: waiting,
+        SyncHealth.evaluate(enabled: true, syncing: syncing, issue: issue, newerFormatDevice: newer,
+                            duplicateFolders: duplicateFolders, waitingCount: waiting,
                             waitingSince: now.addingTimeInterval(-waitingFor),
                             unsyncedSince: unsyncedFor.map { now.addingTimeInterval(-$0) },
                             conflictCount: conflicts, now: now)
@@ -440,6 +442,9 @@ struct SyncHealthTests {
         #expect(health(waiting: 1, waitingFor: SyncHealth.stuckDownloadDelay) == .attention(.stuckDownload(count: 1)))
         #expect(health(unsyncedFor: SyncHealth.unsyncedDelay).needsAttention)
         #expect(health(newer: "Office") == .attention(.newerFormat(deviceName: "Office")))
+        #expect(health(duplicateFolders: ["sync-v4 2"], conflicts: 1) == .attention(.duplicateFolders(names: ["sync-v4 2"])))
+        #expect(health(newer: "Office", duplicateFolders: ["sync-v4 2"]) == .attention(.newerFormat(deviceName: "Office")))
+        #expect(health(duplicateFolders: ["sync-v4 2"]).explanation?.contains("sync-v4 2") == true)
         #expect(health(conflicts: 2) == .attention(.conflicts(count: 2)))
         let issue = CloudSyncIssue.make(NSError(domain: NSCocoaErrorDomain, code: NSUbiquitousFileUbiquityServerNotAvailable), stage: .connection)
         #expect(health(issue: issue, conflicts: 2) == .attention(.issue(issue)))
@@ -1322,6 +1327,82 @@ struct CloudSyncManagerTests {
         #expect(!FileManager.default.fileExists(atPath: layout.blob(thirdOldDigest).path))
         #expect(try SyncLocalStore.loadRecord(in: root).lastBlobCleanupAt == nextRun)
     }
+
+    @Test func duplicateSyncFoldersSurfaceAttentionAndIgnoreLegacySyncV3() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("DupAppSupport-\(UUID())", isDirectory: true)
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("DupDrive-\(UUID())", isDirectory: true)
+        let fakeHome = FileManager.default.temporaryDirectory.appendingPathComponent("DupHome-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: fakeHome, withIntermediateDirectories: true)
+        let domain = "DupSyncFolders.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: base)
+            try? FileManager.default.removeItem(at: fakeHome)
+        }
+
+        let docs = Documents(AppState())
+        let manager = CloudSyncManager(documents: docs, root: root, defaults: defaults, channel: .production, home: fakeHome)
+        defer { manager.disable() }
+
+        try manager.setLocalFolder(base, storeBookmark: false)
+        manager.enable()
+        await manager.syncNow()
+        #expect(manager.duplicateFolders.isEmpty)
+        #expect(manager.health == .ok)
+
+        let syncFolder = base.appendingPathComponent("JotBaton", isDirectory: true)
+        let layout = SyncLayout(folder: syncFolder)
+        let dupRoot = syncFolder.appendingPathComponent("sync-v4 2", isDirectory: true)
+        let legacyV3 = syncFolder.appendingPathComponent("sync-v3", isDirectory: true)
+        let dupBlobs = layout.root.appendingPathComponent("blobs 2", isDirectory: true)
+        let fakeDeviceID = UUID().uuidString
+        let dupDevice = layout.devices.appendingPathComponent("\(fakeDeviceID) (1)", isDirectory: true)
+        for dir in [dupRoot, legacyV3, dupBlobs, dupDevice] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        await manager.syncNow()
+        #expect(manager.duplicateFolders == [
+            "sync-v4 2",
+            "sync-v4/blobs 2",
+            "sync-v4/devices/\(fakeDeviceID) (1)",
+        ])
+        #expect(manager.health == .attention(.duplicateFolders(names: manager.duplicateFolders)))
+
+        for dir in [dupRoot, dupBlobs, dupDevice] {
+            try FileManager.default.removeItem(at: dir)
+        }
+        await manager.syncNow()
+        #expect(manager.duplicateFolders.isEmpty)
+        #expect(manager.health == .ok)
+    }
+
+    @Test func disablingBeforePublishDoesNotEagerlyCreateSyncV4Directory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("LazyPrepAppSupport-\(UUID())", isDirectory: true)
+        let cloud = FileManager.default.temporaryDirectory.appendingPathComponent("LazyPrepCloud-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
+        let domain = "LazyPrep.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: cloud)
+        }
+
+        let docs = Documents(AppState())
+        let manager = CloudSyncManager(documents: docs, root: root, defaults: defaults, connect: { _ in cloud })
+        defer { manager.disable() }
+        docs.beforeRead = { manager.disable() }
+
+        manager.enable()
+        await manager.syncNow()
+        #expect(!FileManager.default.fileExists(atPath: SyncLayout(folder: cloud).root.path))
+    }
 }
 
 @Suite("Google Drive and local folder storage", .serialized)
@@ -1460,5 +1541,64 @@ final class LocalFolderStorageTests {
         #expect(waitingTitle.contains("Google Drive") && !waitingTitle.contains("iCloud"))
         let unsyncedTitle = SyncHealth.attention(.unsynced(since: Date())).title(providerKind: .localFolder, providerName: "Google Drive")
         #expect(unsyncedTitle.contains("Google Drive") && !unsyncedTitle.contains("iCloud"))
+    }
+
+    @Test func conflictDuplicateBlobsAreCleanedUpSafelyByBlobGC() throws {
+        let cloud = tempRoot.appendingPathComponent("ConflictBlobs-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
+        let layout = SyncLayout(folder: cloud)
+        try layout.prepare()
+        let provider = LocalFolderStorageProvider(base: cloud)
+
+        let bytesA = Data("image-a".utf8)
+        let digestA = SyncIO.digest(bytesA)
+        let bytesB = Data("image-b-missing-canonical".utf8)
+        let digestB = SyncIO.digest(bytesB)
+        let bytesC = Data("image-c-unreferenced".utf8)
+        let digestC = SyncIO.digest(bytesC)
+
+        // Pure parser checks
+        #expect(CloudFileStatus.conflictBlobDigest(for: "\(digestA).blob") == nil)
+        #expect(CloudFileStatus.conflictBlobDigest(for: "\(digestA) (1).blob") == digestA)
+        #expect(CloudFileStatus.conflictBlobDigest(for: "\(digestA) 2.blob") == digestA)
+        #expect(CloudFileStatus.conflictBlobDigest(for: "\(digestA).sync-conflict-20261211.blob") == digestA)
+        #expect(CloudFileStatus.conflictBlobDigest(for: "notes.blob") == nil)
+        #expect(CloudFileStatus.conflictBlobDigest(for: ".hidden.blob") == nil)
+
+        let now = Date()
+        let oldDate = now.addingTimeInterval(-48 * 60 * 60)
+        let freshDate = now.addingTimeInterval(-60)
+
+        func writeFile(_ name: String, data: Data, dated: Date) throws -> URL {
+            let url = layout.blobs.appendingPathComponent(name)
+            try data.write(to: url)
+            try FileManager.default.setAttributes([.creationDate: dated, .modificationDate: dated], ofItemAtPath: url.path)
+            return url
+        }
+
+        let canonicalA = try writeFile("\(digestA).blob", data: bytesA, dated: oldDate)
+        let oldDupA = try writeFile("\(digestA) (1).blob", data: bytesA, dated: oldDate)
+        let freshDupA = try writeFile("\(digestA) 2.blob", data: bytesA, dated: freshDate)
+        // Referenced digest whose canonical blob is missing: conflict copy must NOT be deleted.
+        let soleDupB = try writeFile("\(digestB) (1).blob", data: bytesB, dated: oldDate)
+        // Unreferenced digest whose canonical blob is missing: old conflict copy CAN be deleted.
+        let unreferencedDupC = try writeFile("\(digestC) (1).blob", data: bytesC, dated: oldDate)
+
+        let outcome = try SyncAssets.cleanupBlobs(
+            referencedDigests: [digestA, digestB],
+            allDevicesReadable: true,
+            layout: layout,
+            provider: provider,
+            now: now,
+            gracePeriod: SyncAssets.blobGracePeriod
+        )
+
+        #expect(outcome.deletedCount == 2)
+        #expect(outcome.remainingCount == 1)
+        #expect(FileManager.default.fileExists(atPath: canonicalA.path))
+        #expect(!FileManager.default.fileExists(atPath: oldDupA.path))
+        #expect(FileManager.default.fileExists(atPath: freshDupA.path))
+        #expect(FileManager.default.fileExists(atPath: soleDupB.path))
+        #expect(!FileManager.default.fileExists(atPath: unreferencedDupC.path))
     }
 }

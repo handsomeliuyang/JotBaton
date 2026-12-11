@@ -275,8 +275,29 @@ package enum SyncAssets {
         }.sorted()
     }
 
-    /// Deletes unreferenced blobs older than `gracePeriod` and returns before/after
-    /// counts and byte totals. Best-effort per file.
+    /// Pure decision rule for cloud-provider conflict blob duplicates (such as
+    /// `<digest> (1).blob` or `<digest> 2.blob`): eligible when every device was
+    /// readable, the duplicate is older than `gracePeriod`, and either the
+    /// canonical `<digest>.blob` already exists or no active device references it.
+    package static func removableConflictBlobs(
+        conflicts: [SyncConflictBlobEntry],
+        existingDigests: Set<String>,
+        referencedDigests: Set<String>,
+        allDevicesReadable: Bool,
+        now: Date,
+        gracePeriod: TimeInterval = blobGracePeriod
+    ) -> [SyncConflictBlobEntry] {
+        guard allDevicesReadable else { return [] }
+        let cutoff = now.addingTimeInterval(-gracePeriod)
+        return conflicts.filter { entry in
+            guard let createdAt = entry.createdAt, createdAt <= cutoff else { return false }
+            return existingDigests.contains(entry.digest) || !referencedDigests.contains(entry.digest)
+        }.sorted { $0.filename < $1.filename }
+    }
+
+    /// Deletes unreferenced blobs and redundant conflict duplicate blobs older
+    /// than `gracePeriod` and returns before/after counts and byte totals.
+    /// Best-effort per file.
     @discardableResult
     package static func cleanupBlobs(
         referencedDigests: Set<String>,
@@ -298,22 +319,47 @@ package enum SyncAssets {
             now: now,
             gracePeriod: gracePeriod
         ))
-        var deletedCount = 0
-        var deletedBytes: Int64 = 0
+        var canonicalDeletedCount = 0
+        var canonicalDeletedBytes: Int64 = 0
+        var deletedCanonicalDigests = Set<String>()
         for entry in existing where victims.contains(entry.digest) {
             do {
                 try provider.deleteItem(at: layout.blob(entry.digest))
-                deletedCount += 1
-                deletedBytes += entry.size
+                canonicalDeletedCount += 1
+                canonicalDeletedBytes += entry.size
+                deletedCanonicalDigests.insert(entry.digest)
             } catch {
                 debugLog("CloudSync: Failed to delete unreferenced blob \(entry.digest.prefix(12)): \(error)")
             }
         }
+
+        let remainingDigests = Set(existing.map(\.digest)).subtracting(deletedCanonicalDigests)
+        let conflictEntries = (try? provider.listConflictBlobs(layout)) ?? []
+        let conflictVictims = removableConflictBlobs(
+            conflicts: conflictEntries,
+            existingDigests: remainingDigests,
+            referencedDigests: referencedDigests,
+            allDevicesReadable: allDevicesReadable,
+            now: now,
+            gracePeriod: gracePeriod
+        )
+        var conflictDeletedCount = 0
+        var conflictDeletedBytes: Int64 = 0
+        for entry in conflictVictims {
+            do {
+                try provider.deleteItem(at: layout.blobs.appendingPathComponent(entry.filename))
+                conflictDeletedCount += 1
+                conflictDeletedBytes += entry.size
+            } catch {
+                debugLog("CloudSync: Failed to delete conflict blob \(entry.filename): \(error)")
+            }
+        }
+
         return CleanupOutcome(
-            deletedCount: deletedCount,
-            deletedBytes: deletedBytes,
-            remainingCount: max(0, existing.count - deletedCount),
-            remainingBytes: max(0, totalBytes - deletedBytes)
+            deletedCount: canonicalDeletedCount + conflictDeletedCount,
+            deletedBytes: canonicalDeletedBytes + conflictDeletedBytes,
+            remainingCount: max(0, existing.count - canonicalDeletedCount),
+            remainingBytes: max(0, totalBytes - canonicalDeletedBytes)
         )
     }
 

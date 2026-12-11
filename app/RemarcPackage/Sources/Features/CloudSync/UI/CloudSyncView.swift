@@ -472,6 +472,11 @@ struct CloudSyncAttentionView: View {
                 }
             case .newerFormat:
                 Button(L10n.tr("Check for Updates")) { UpdateManager.shared.checkForUpdates() }
+            case .duplicateFolders:
+                Button(L10n.tr("Retry")) { Task { await sync.syncNow() } }
+                if let folder = sync.folder {
+                    Button(L10n.tr("Show Sync Folder")) { NSWorkspace.shared.open(folder) }
+                }
             case .stuckDownload:
                 Button(L10n.tr("Retry")) { Task { await sync.syncNow() } }
                 if let folder = sync.folder {

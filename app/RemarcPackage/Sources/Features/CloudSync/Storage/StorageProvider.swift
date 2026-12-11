@@ -28,6 +28,20 @@ package struct SyncBlobEntry: Equatable, Sendable {
     }
 }
 
+package struct SyncConflictBlobEntry: Equatable, Sendable {
+    package let filename: String
+    package let digest: String
+    package let createdAt: Date?
+    package let size: Int64
+
+    package init(filename: String, digest: String, createdAt: Date?, size: Int64 = 0) {
+        self.filename = filename
+        self.digest = digest
+        self.createdAt = createdAt
+        self.size = size
+    }
+}
+
 package struct SyncSeqFileEntry: Equatable, Sendable, Comparable {
     package let seq: UInt64
     package let filename: String
@@ -63,6 +77,16 @@ package protocol StorageProvider: Sendable {
     /// (for example Syncthing or an ordinary local folder). Throws on a
     /// provider-reported upload error (such as quota or network failure).
     func uploadState(_ url: URL) throws -> Bool?
+}
+
+extension StorageProvider {
+    package func listConflictBlobs(_ layout: SyncLayout) throws -> [SyncConflictBlobEntry] {
+        try CloudFileStatus.listConflictBlobs(in: layout.blobs, includeICloudPlaceholders: kind == .iCloud)
+    }
+
+    package func listDuplicateFolders(in folder: URL, layout: SyncLayout) -> [String] {
+        CloudFileStatus.listDuplicateFolders(in: folder, layout: layout)
+    }
 }
 
 /// Snapshot of a file's cloud/FileProvider status, decoupled from Foundation
@@ -319,5 +343,117 @@ package enum CloudFileStatus {
             }
         }
         return entriesByDigest.values.sorted { $0.digest < $1.digest }
+    }
+
+    /// Extracts the canonical 64-char hex digest from a cloud-provider conflict
+    /// duplicate blob filename such as `<digest> (1).blob`, `<digest> 2.blob`,
+    /// or `<digest>.sync-conflict-....blob`. Canonical `<digest>.blob` and
+    /// unrelated files return `nil`.
+    package static func conflictBlobDigest(for filename: String) -> String? {
+        guard !filename.hasPrefix("."), filename.hasSuffix(".blob") else { return nil }
+        let stem = String(filename.dropLast(5))
+        guard stem.count > 64 else { return nil }
+        let digest = String(stem.prefix(64))
+        guard SyncAssets.isValidBlobDigest(digest) else { return nil }
+        let suffix = stem.dropFirst(64)
+        guard isConflictSuffix(suffix) else { return nil }
+        return digest
+    }
+
+    /// Scans `blobs/` for cloud-provider conflict duplicate blob files using
+    /// metadata keys only (no FileProvider materialization).
+    package static func listConflictBlobs(in directory: URL, includeICloudPlaceholders: Bool) throws -> [SyncConflictBlobEntry] {
+        let keys: [URLResourceKey] = [
+            .isRegularFileKey,
+            .isSymbolicLinkKey,
+            .creationDateKey,
+            .contentModificationDateKey,
+            .fileSizeKey,
+        ]
+        let urls: [URL]
+        do {
+            urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)
+        } catch where isMissingFileError(error) {
+            return []
+        }
+        var entriesByFilename: [String: SyncConflictBlobEntry] = [:]
+        for url in urls {
+            guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                  values.isSymbolicLink != true,
+                  values.isRegularFile == true else { continue }
+            var name = url.lastPathComponent
+            if includeICloudPlaceholders, name.hasPrefix("."), name.hasSuffix(".icloud") {
+                name = String(name.dropFirst().dropLast(7))
+            } else if name.hasPrefix(".") {
+                continue
+            }
+            guard let digest = conflictBlobDigest(for: name) else { continue }
+            let timestamp = [values.creationDate, values.contentModificationDate].compactMap { $0 }.max()
+            let size = Int64(values.fileSize ?? 0)
+            if let existing = entriesByFilename[name] {
+                let mergedDate: Date?
+                switch (existing.createdAt, timestamp) {
+                case let (lhs?, rhs?): mergedDate = max(lhs, rhs)
+                case (nil, _), (_, nil): mergedDate = nil
+                }
+                entriesByFilename[name] = SyncConflictBlobEntry(filename: name, digest: digest, createdAt: mergedDate, size: max(existing.size, size))
+            } else {
+                entriesByFilename[name] = SyncConflictBlobEntry(filename: name, digest: digest, createdAt: timestamp, size: size)
+            }
+        }
+        return entriesByFilename.values.sorted { $0.filename < $1.filename }
+    }
+
+    /// Detects duplicate sync directories created by cloud providers such as
+    /// Google Drive (`sync-v4 2`, `sync-v4 (1)`, `devices 2`, `<UUID> 2`) or
+    /// Syncthing (`sync-v4.sync-conflict-...`). Only checks regular directories;
+    /// legacy `sync-v3`, unrelated folders, and hidden items are ignored.
+    package static func listDuplicateFolders(in folder: URL, layout: SyncLayout) -> [String] {
+        var found: [String] = []
+        found.append(contentsOf: duplicateDirectories(in: folder, matchingCanonical: "sync-v4", prefix: ""))
+        found.append(contentsOf: duplicateDirectories(in: layout.root, matchingCanonical: "devices", prefix: "sync-v4/"))
+        found.append(contentsOf: duplicateDirectories(in: layout.root, matchingCanonical: "blobs", prefix: "sync-v4/"))
+        found.append(contentsOf: duplicateDeviceDirectories(in: layout.devices))
+        return found.sorted()
+    }
+
+    private static func isConflictSuffix(_ suffix: Substring) -> Bool {
+        guard let first = suffix.first else { return false }
+        return first == " " || first == "(" || first == "." || first == "-" || first == "_"
+    }
+
+    private static func duplicateDirectories(in parent: URL, matchingCanonical canonical: String, prefix: String) -> [String] {
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        guard let urls = try? FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: keys) else {
+            return []
+        }
+        return urls.compactMap { url in
+            let name = url.lastPathComponent
+            guard !name.hasPrefix("."), name != canonical, name.hasPrefix(canonical) else { return nil }
+            let suffix = name.dropFirst(canonical.count)
+            guard isConflictSuffix(suffix) else { return nil }
+            guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                  values.isSymbolicLink != true,
+                  values.isDirectory == true else { return nil }
+            return prefix + name
+        }
+    }
+
+    private static func duplicateDeviceDirectories(in directory: URL) -> [String] {
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        guard let urls = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else {
+            return []
+        }
+        return urls.compactMap { url in
+            let name = url.lastPathComponent
+            guard !name.hasPrefix("."), UUID(uuidString: name) == nil, name.count > 36 else { return nil }
+            let candidate = String(name.prefix(36))
+            let suffix = name.dropFirst(36)
+            guard UUID(uuidString: candidate) != nil, isConflictSuffix(suffix) else { return nil }
+            guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                  values.isSymbolicLink != true,
+                  values.isDirectory == true else { return nil }
+            return "sync-v4/devices/\(name)"
+        }
     }
 }

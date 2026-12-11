@@ -1,6 +1,7 @@
 import CoreLocalization
 import CorePlatform
 import CryptoKit
+import Darwin
 import FeatureComments
 import Foundation
 
@@ -336,6 +337,13 @@ package struct SyncLayout: Sendable {
         blobs.appendingPathComponent("\(digest).blob")
     }
 
+    /// Performs a lightweight coordinated read on the parent sync folder so
+    /// FileProvider-backed drives (such as Google Drive) can refresh directory
+    /// listings before JotBaton inspects or creates `sync-v4`.
+    package static func refreshParentFolder(_ folder: URL) {
+        _ = try? SyncIO.coordinate(folder, writing: false) { _ in }
+    }
+
     /// Only these children of the app's own sync folder are ever created.
     package func prepare() throws {
         for directory in [root, devices, blobs] {
@@ -352,7 +360,16 @@ package struct SyncLayout: Sendable {
 
     private func ensureRegularDirectory(_ directory: URL) throws {
         if !FileManager.default.fileExists(atPath: directory.path) {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            try SyncIO.coordinate(directory, writing: true) { target in
+                guard !FileManager.default.fileExists(atPath: target.path) else { return }
+                do {
+                    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+                } catch let error as NSError
+                    where (error.domain == NSCocoaErrorDomain && error.code == NSFileWriteFileExistsError)
+                        || (error.domain == NSPOSIXErrorDomain && error.code == Int(EEXIST)) {
+                    // Concurrent creation by another thread or cloud materialization.
+                }
+            }
         }
         let attributes = try FileManager.default.attributesOfItem(atPath: directory.path)
         guard attributes[.type] as? FileAttributeType == .typeDirectory else {

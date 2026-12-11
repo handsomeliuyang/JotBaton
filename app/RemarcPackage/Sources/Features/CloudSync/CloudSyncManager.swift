@@ -92,6 +92,7 @@ package final class CloudSyncManager: ObservableObject {
     @Published package private(set) var folder: URL?
     @Published package private(set) var issue: CloudSyncIssue?
     @Published package private(set) var devices: [SyncDeviceSummary] = []
+    @Published package private(set) var duplicateFolders: [String] = []
     @Published package private(set) var conflicts: [SyncConflict] = []
     @Published package private(set) var lastSuccessAt: Date?
     @Published package private(set) var waitingCount = 0
@@ -120,6 +121,7 @@ package final class CloudSyncManager: ObservableObject {
     package var health: SyncHealth {
         SyncHealth.evaluate(enabled: isEnabled, syncing: isSyncing, issue: issue,
                             newerFormatDevice: devices.first(where: { $0.needsNewerApp })?.name,
+                            duplicateFolders: duplicateFolders,
                             waitingCount: waitingCount, waitingSince: waitingSince, unsyncedSince: unsyncedSince,
                             conflictCount: conflicts.count, now: clock)
     }
@@ -506,7 +508,7 @@ package final class CloudSyncManager: ObservableObject {
             let setup = needsSetup
             let folder = try await Task.detached(priority: .utility) {
                 let folder = try provider.connect(createIfMissing: setup, verifyWriteAccess: setup)
-                try SyncLayout(folder: folder).prepare()
+                SyncLayout.refreshParentFolder(folder)
                 return folder
             }.value
             try checkActive(generation)
@@ -522,11 +524,17 @@ package final class CloudSyncManager: ObservableObject {
             try checkActive(generation)
             let waiting = pulled.waiting
             devices = pulled.summaries
-            watchRemoteDirectories(layout: layout, remoteIDs: pulled.deviceIDs)
 
             stage = .publishing
             let publishedDigests = try await publish(layout, provider: provider, generation: generation)
             try checkActive(generation)
+
+            let detectedDuplicates = await Task.detached(priority: .utility) {
+                provider.listDuplicateFolders(in: folder, layout: layout)
+            }.value
+            try checkActive(generation)
+            duplicateFolders = detectedDuplicates
+            watchRemoteDirectories(layout: layout, remoteIDs: pulled.deviceIDs)
 
             let cleanupOutcome = await cleanupUnreferencedBlobsIfNeeded(
                 layout: layout,
@@ -761,6 +769,7 @@ package final class CloudSyncManager: ObservableObject {
         let now = nowProvider()
         let threshold = compactionOpThreshold
         let outcome = try await Task.detached(priority: .utility) { () -> (publish: SyncCloud.PublishOutcome, uploaded: Bool?, cache: [String: SyncAssets.CachedDigest], digests: Set<String>) in
+            try layout.prepare()
             var cache = startingCache
             let manifest = SyncAssets.manifest(for: projection, root: root, cache: &cache)
             // Blobs first: another Mac never sees a reference before its bytes.
@@ -860,6 +869,7 @@ package final class CloudSyncManager: ObservableObject {
         folder = nil
         issue = nil
         devices = []
+        duplicateFolders = []
         waitingCount = 0
         waitingSince = nil
         unsyncedSince = nil
@@ -906,10 +916,15 @@ package final class CloudSyncManager: ObservableObject {
         return nil
     }
 
-    /// Watches `devices/` for new Macs and each remote Mac's `snapshots/` and
-    /// `ops/` directories so incremental ops trigger immediate sync passes.
+    /// Watches the sync folder, `sync-v4/`, `devices/`, and each remote Mac's
+    /// `snapshots/` and `ops/` directories so remote changes or cloud-provider
+    /// duplicate folders trigger immediate sync passes.
     private func watchRemoteDirectories(layout: SyncLayout, remoteIDs: [UUID]) {
-        var targets: [URL] = [layout.devices]
+        var targets: [URL] = [
+            layout.root.deletingLastPathComponent(),
+            layout.root,
+            layout.devices,
+        ]
         for remoteID in remoteIDs {
             targets.append(layout.deviceDirectory(remoteID))
             targets.append(layout.deviceSnapshotsDirectory(remoteID))
