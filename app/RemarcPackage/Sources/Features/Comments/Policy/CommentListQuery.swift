@@ -56,13 +56,44 @@ public enum BoardColumnKind: Hashable, Sendable {
     }
 }
 
+public enum BoardItem: Identifiable, Sendable {
+    case card(Comment)
+    case group(CardGroup, [Comment])
+
+    public var id: String {
+        switch self {
+        case .card(let comment):
+            return "card-\(comment.id.uuidString)"
+        case .group(let group, _):
+            return "group-\(group.id.uuidString)"
+        }
+    }
+
+    public var comments: [Comment] {
+        switch self {
+        case .card(let comment):
+            return [comment]
+        case .group(_, let members):
+            return members
+        }
+    }
+}
+
 public struct BoardColumn: Identifiable, Sendable {
     public let kind: BoardColumnKind
+    public let items: [BoardItem]
     public let comments: [Comment]
     public var id: BoardColumnKind { kind }
 
+    public init(kind: BoardColumnKind, items: [BoardItem]) {
+        self.kind = kind
+        self.items = items
+        self.comments = items.flatMap(\.comments)
+    }
+
     public init(kind: BoardColumnKind, comments: [Comment]) {
         self.kind = kind
+        self.items = comments.map(BoardItem.card)
         self.comments = comments
     }
 }
@@ -72,6 +103,7 @@ public struct BoardColumn: Identifiable, Sendable {
 public enum CommentListQuery {
     package static let searchOptions: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
     package static let commentDragPayloadPrefix = "remarc-comment:"
+    package static let groupDragPayloadPrefix = "remarc-group:"
 
     package static func dragPayload(forCommentID id: UUID) -> String {
         "\(commentDragPayloadPrefix)\(id.uuidString)"
@@ -83,6 +115,23 @@ public enum CommentListQuery {
         return UUID(uuidString: String(trimmed.dropFirst(commentDragPayloadPrefix.count)))
     }
 
+    package static func groupDragPayload(groupID: UUID, status: CommentStatus) -> String {
+        "\(groupDragPayloadPrefix)\(groupID.uuidString):\(status.rawValue)"
+    }
+
+    package static func groupDrag(fromPayload payload: String) -> (UUID, CommentStatus)? {
+        let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix(groupDragPayloadPrefix) else { return nil }
+        let remainder = trimmed.dropFirst(groupDragPayloadPrefix.count)
+        let parts = remainder.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2,
+              let id = UUID(uuidString: String(parts[0])),
+              let status = CommentStatus(rawValue: String(parts[1])) else {
+            return nil
+        }
+        return (id, status)
+    }
+
     public enum FocusDirection: Sendable {
         case up, down, left, right
     }
@@ -90,6 +139,7 @@ public enum CommentListQuery {
     /// Two columns for the active board mode, excluding deleted and resolved comments.
     public static func boardColumns(
         in comments: [Comment],
+        groups: [CardGroup] = [],
         mode: CommentListMode,
         newestFirst: Bool
     ) -> [BoardColumn] {
@@ -97,10 +147,64 @@ public enum CommentListQuery {
             comments.filter { !$0.isDeleted && $0.status != .resolved },
             newestFirst: newestFirst
         )
+        let activeGroupsByID = Dictionary(
+            groups.filter { !$0.isDeleted }.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         let kinds: [BoardColumnKind] = mode == .tasks ? [.open, .inProgress] : [.deferred, .snippets]
         return kinds.map { kind in
-            BoardColumn(kind: kind, comments: retained.filter { $0.status == kind.targetStatus })
+            let columnComments = retained.filter { $0.status == kind.targetStatus }
+            let items = boardItems(
+                from: columnComments,
+                activeGroupsByID: activeGroupsByID,
+                newestFirst: newestFirst
+            )
+            return BoardColumn(kind: kind, items: items)
         }
+    }
+
+    private static func boardItems(
+        from columnComments: [Comment],
+        activeGroupsByID: [UUID: CardGroup],
+        newestFirst: Bool
+    ) -> [BoardItem] {
+        var groupedMembers: [UUID: [Comment]] = [:]
+        var ungroupedCards: [Comment] = []
+
+        for comment in columnComments {
+            if let groupID = comment.groupID,
+               let group = activeGroupsByID[groupID],
+               group.sessionID == comment.sessionID {
+                groupedMembers[groupID, default: []].append(comment)
+            } else {
+                ungroupedCards.append(comment)
+            }
+        }
+
+        var entries: [(date: Date, item: BoardItem)] = []
+        entries.reserveCapacity(ungroupedCards.count + groupedMembers.count)
+
+        for comment in ungroupedCards {
+            entries.append((date: comment.createdAt, item: .card(comment)))
+        }
+        for (groupID, members) in groupedMembers {
+            guard let group = activeGroupsByID[groupID], !members.isEmpty else { continue }
+            let representativeDate: Date
+            if newestFirst {
+                representativeDate = members.map(\.createdAt).max() ?? members[0].createdAt
+            } else {
+                representativeDate = members.map(\.createdAt).min() ?? members[0].createdAt
+            }
+            entries.append((date: representativeDate, item: .group(group, members)))
+        }
+
+        entries.sort { lhs, rhs in
+            if lhs.date != rhs.date {
+                return newestFirst ? lhs.date > rhs.date : lhs.date < rhs.date
+            }
+            return lhs.item.id < rhs.item.id
+        }
+        return entries.map(\.item)
     }
 
     /// Moves keyboard focus across the two-column board.

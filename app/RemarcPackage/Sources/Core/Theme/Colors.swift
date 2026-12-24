@@ -215,6 +215,30 @@ package extension Color {
             : Color.black.opacity(0.045)
     }
 
+    /// Card group tray container fill, softly tinted by the column's status color.
+    public static func remarcCardGroupTrayFill(for colorScheme: ColorScheme, tint: Color, hovered: Bool = false) -> Color {
+        tint.opacity(colorScheme == .dark ? (hovered ? 0.18 : 0.13) : (hovered ? 0.10 : 0.07))
+    }
+
+    /// Card group tray container stroke, tinted by the column's status color.
+    public static func remarcCardGroupTrayBorder(for colorScheme: ColorScheme, tint: Color, highlighted: Bool = false) -> Color {
+        tint.opacity(colorScheme == .dark ? (highlighted ? 0.72 : 0.30) : (highlighted ? 0.65 : 0.22))
+    }
+
+    /// Opaque backdrop behind an expanded card group overlay so cards underneath do not bleed through.
+    public static func remarcCardGroupTrayOverlayBackground(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color(red: 0.145, green: 0.149, blue: 0.173)   // #25262C
+            : Color(red: 0.969, green: 0.973, blue: 0.988)   // #F7F8FC
+    }
+
+    /// Pill fill for the group status control in the tray header.
+    public static func remarcCardGroupStatusPillFill(for colorScheme: ColorScheme, hovered: Bool = false) -> Color {
+        colorScheme == .dark
+            ? Color.white.opacity(hovered ? 0.16 : 0.11)
+            : Color.white.opacity(hovered ? 1.0 : 0.92)
+    }
+
     public static func remarcSyncBorder(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.14)
     }

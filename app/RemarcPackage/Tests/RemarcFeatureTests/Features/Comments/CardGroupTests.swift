@@ -309,4 +309,111 @@ struct CardGroupTests {
         #expect(mergedDissolve.cardGroups[0].isDeleted == true)
         #expect(mergedDissolve.comments[0].groupID == nil)
     }
+
+    // MARK: - 4.3 Board Projection
+
+    @Test("Board projection orders trays and loose cards by representative date for newestFirst true and false")
+    func boardProjectionRepresentativeDateOrdering() {
+        let session = Session(name: "Work")
+        let g1 = CardGroup(sessionID: session.id, name: "G1", createdAt: t0, updatedAt: t0)
+        let g2 = CardGroup(sessionID: session.id, name: "G2", createdAt: t0, updatedAt: t0)
+
+        // Timestamps:
+        // t=1: loose1
+        // t=2: g1_old, t=6: g1_new -> newest rep = 6, oldest rep = 2
+        // t=3: g2_old, t=4: g2_new -> newest rep = 4, oldest rep = 3
+        // t=5: loose2
+        let loose1 = makeComment("loose1", sessionID: session.id, createdAt: Date(timeIntervalSince1970: 1))
+        let g1Old = makeComment("g1_old", sessionID: session.id, createdAt: Date(timeIntervalSince1970: 2), groupID: g1.id)
+        let g2Old = makeComment("g2_old", sessionID: session.id, createdAt: Date(timeIntervalSince1970: 3), groupID: g2.id)
+        let g2New = makeComment("g2_new", sessionID: session.id, createdAt: Date(timeIntervalSince1970: 4), groupID: g2.id)
+        let loose2 = makeComment("loose2", sessionID: session.id, createdAt: Date(timeIntervalSince1970: 5))
+        let g1New = makeComment("g1_new", sessionID: session.id, createdAt: Date(timeIntervalSince1970: 6), groupID: g1.id)
+
+        let comments = [loose1, g1Old, g2Old, g2New, loose2, g1New]
+
+        let newestCols = CommentListQuery.boardColumns(
+            in: comments,
+            groups: [g1, g2],
+            mode: .tasks,
+            newestFirst: true
+        )
+        let newestOpen = newestCols[0]
+        // Expected order (newest rep date): g1 (6), loose2 (5), g2 (4), loose1 (1)
+        #expect(newestOpen.items.map(\.id) == [
+            "group-\(g1.id.uuidString)",
+            "card-\(loose2.id.uuidString)",
+            "group-\(g2.id.uuidString)",
+            "card-\(loose1.id.uuidString)",
+        ])
+        // BoardColumn.comments equals flattened items order (tray members contiguous).
+        #expect(newestOpen.comments.map(\.commentText) == [
+            "g1_new", "g1_old", "loose2", "g2_new", "g2_old", "loose1",
+        ])
+
+        let oldestCols = CommentListQuery.boardColumns(
+            in: comments,
+            groups: [g1, g2],
+            mode: .tasks,
+            newestFirst: false
+        )
+        let oldestOpen = oldestCols[0]
+        // Expected order (oldest rep date): loose1 (1), g1 (2), g2 (3), loose2 (5)
+        #expect(oldestOpen.items.map(\.id) == [
+            "card-\(loose1.id.uuidString)",
+            "group-\(g1.id.uuidString)",
+            "group-\(g2.id.uuidString)",
+            "card-\(loose2.id.uuidString)",
+        ])
+        #expect(oldestOpen.comments.map(\.commentText) == [
+            "loose1", "g1_old", "g1_new", "g2_old", "g2_new", "loose2",
+        ])
+    }
+
+    @Test("A group spanning two columns produces one fragment per column, including single-card fragments (R2)")
+    func boardProjectionCrossColumnFragments() {
+        let session = Session(name: "Work")
+        let group = CardGroup(sessionID: session.id, name: "Split", createdAt: t0, updatedAt: t0)
+        let cOpen = makeComment("Open member", sessionID: session.id, status: .open, createdAt: t0, groupID: group.id)
+        let cProg = makeComment("InProgress member", sessionID: session.id, status: .inProgress, createdAt: t0.addingTimeInterval(5), groupID: group.id)
+
+        let columns = CommentListQuery.boardColumns(
+            in: [cOpen, cProg],
+            groups: [group],
+            mode: .tasks,
+            newestFirst: true
+        )
+
+        #expect(columns[0].items.count == 1)
+        if case .group(let openGroup, let openMembers) = columns[0].items[0] {
+            #expect(openGroup.id == group.id)
+            #expect(openMembers.map(\.id) == [cOpen.id])
+        } else {
+            Issue.record("Expected single-card fragment in Open column to remain .group")
+        }
+
+        #expect(columns[1].items.count == 1)
+        if case .group(let progGroup, let progMembers) = columns[1].items[0] {
+            #expect(progGroup.id == group.id)
+            #expect(progMembers.map(\.id) == [cProg.id])
+        } else {
+            Issue.record("Expected single-card fragment in In Progress column to remain .group")
+        }
+    }
+
+    @Test("Group drag payload round-trips and is rejected by commentID(fromDragPayload:)")
+    func groupDragPayloadRoundTrip() {
+        let groupID = UUID()
+        for status in CommentStatus.allCases {
+            let payload = CommentListQuery.groupDragPayload(groupID: groupID, status: status)
+            #expect(payload.hasPrefix("remarc-group:"))
+            let parsed = CommentListQuery.groupDrag(fromPayload: payload)
+            #expect(parsed?.0 == groupID)
+            #expect(parsed?.1 == status)
+            #expect(CommentListQuery.commentID(fromDragPayload: payload) == nil)
+        }
+        #expect(CommentListQuery.groupDrag(fromPayload: CommentListQuery.dragPayload(forCommentID: groupID)) == nil)
+        #expect(CommentListQuery.groupDrag(fromPayload: "remarc-group:not-a-uuid:open") == nil)
+        #expect(CommentListQuery.groupDrag(fromPayload: "remarc-group:\(groupID.uuidString):unknown") == nil)
+    }
 }

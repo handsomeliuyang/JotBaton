@@ -49,6 +49,7 @@ struct PopoverContentView: View {
     @StateObject private var cardDragState = BoardCardDragState()
     @State private var isTasksTabDropTargeted = false
     @State private var completingColumn: BoardColumnKind?
+    @State private var pendingRenameGroupID: UUID?
     @FocusState private var isSearchFieldFocused: Bool
 
     /// Reopening the panel within this window resumes the previous search.
@@ -106,6 +107,7 @@ struct PopoverContentView: View {
         }
         model.columns = CommentListQuery.boardColumns(
             in: scoped,
+            groups: persistence.activeCardGroups,
             mode: listMode,
             newestFirst: sortNewestFirst
         )
@@ -127,8 +129,12 @@ struct PopoverContentView: View {
 
     /// Match a column's IDs while preserving the existing chronological export order.
     private func chronologicalComments(for column: BoardColumn) -> [Comment] {
-        let columnIDs = Set(column.comments.map(\.id))
-        return persistence.activeComments.filter { columnIDs.contains($0.id) }
+        chronologicalComments(matching: column.comments)
+    }
+
+    private func chronologicalComments(matching subset: [Comment]) -> [Comment] {
+        let ids = Set(subset.map(\.id))
+        return persistence.activeComments.filter { ids.contains($0.id) }
     }
 
     // MARK: - Body
@@ -698,17 +704,44 @@ struct PopoverContentView: View {
         HStack(spacing: WorkspaceMetrics.boardColumnSpacing) {
             ForEach(Array(columns.enumerated()), id: \.element.id) { index, column in
                 let reservePinSpace = popoverController.isDetached && !isSearching && index == columns.count - 1
+                let trayActions = CardGroupTrayActions(
+                    onCopyGroup: { comments in
+                        copyAll(comments: chronologicalComments(matching: comments))
+                    },
+                    onCopyAndStart: { comments in
+                        copyAllAndStartDevelopment(comments: chronologicalComments(matching: comments))
+                    },
+                    onCopyAndComplete: { comments in
+                        copyAllAndComplete(comments: chronologicalComments(matching: comments))
+                    },
+                    onSetStatus: { comments, newStatus in
+                        setGroupFragmentStatus(comments, to: newStatus, in: column.kind)
+                    },
+                    onRename: { groupID, newName in
+                        persistence.renameCardGroup(groupID, to: newName)
+                    },
+                    onDissolve: { group in
+                        dissolveCardGroup(group)
+                    }
+                )
                 BoardColumnView(
                     column: column,
                     colorScheme: colorScheme,
+                    focusedCommentID: focusedCommentID,
                     keyboardScrollTarget: keyboardScrollTarget,
+                    pendingRenameGroupID: $pendingRenameGroupID,
                     cardDragState: cardDragState,
                     persistence: persistence,
+                    trayActions: trayActions,
                     header: {
                         boardColumnHeader(column, reservePinSpace: reservePinSpace)
                     },
-                    cardView: { comment in
-                        boardDraggableCard(for: comment)
+                    cardView: { comment, showsStatus, onBeforeOpenEditor in
+                        boardDraggableCard(
+                            for: comment,
+                            showsStatus: showsStatus,
+                            onBeforeOpenEditor: onBeforeOpenEditor
+                        )
                     }
                 )
             }
@@ -717,9 +750,18 @@ struct PopoverContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func boardDraggableCard(for comment: Comment) -> some View {
+    private func boardDraggableCard(
+        for comment: Comment,
+        showsStatus: Bool = true,
+        onBeforeOpenEditor: (() -> Void)? = nil
+    ) -> some View {
         let isDragging = cardDragState.draggingCommentID == comment.id
-        return commentCard(for: comment, layout: .stacked)
+        return commentCard(
+            for: comment,
+            layout: .stacked,
+            showsStatus: showsStatus,
+            onBeforeOpenEditor: onBeforeOpenEditor
+        )
             .opacity(isDragging ? 0.35 : 1)
             .overlay {
                 if isDragging {
@@ -773,12 +815,19 @@ struct PopoverContentView: View {
         }
     }
 
-    private func commentCard(for comment: Comment, layout: CardLayout = .inline) -> some View {
+    private func commentCard(
+        for comment: Comment,
+        layout: CardLayout = .inline,
+        showsStatus: Bool = true,
+        onBeforeOpenEditor: (() -> Void)? = nil
+    ) -> some View {
         CommentCardView(
             comment: comment,
             isFocused: focusedCommentID == comment.id,
             searchTerms: searchTerms,
-            layout: layout
+            layout: layout,
+            showsStatus: showsStatus,
+            onBeforeOpenEditor: onBeforeOpenEditor
         )
         .overlay(
             RoundedRectangle(cornerRadius: WorkspaceMetrics.cardCornerRadius, style: .continuous)
@@ -1122,6 +1171,40 @@ struct PopoverContentView: View {
         .padding(12)
     }
 
+    private func dissolveCardGroup(_ group: CardGroup) {
+        guard let dissolved = persistence.dissolveCardGroup(group.id) else { return }
+        ToastManager.shared.show(
+            L10n.tr("Ungrouped \"\(dissolved.group.name)\""),
+            undo: {
+                persistence.restoreCardGroup(dissolved.group, memberIDs: dissolved.memberIDs)
+            },
+            duration: 5
+        )
+    }
+
+    private func setGroupFragmentStatus(
+        _ comments: [Comment],
+        to status: CommentStatus,
+        in columnKind: BoardColumnKind
+    ) {
+        let ids = comments.map(\.id)
+        guard !ids.isEmpty else { return }
+        if status == .resolved {
+            let scope: CommentCompletionScope = columnKind == .snippets ? .explicit : .allUnresolved
+            completeTasks(scope: scope, commentIDs: Set(ids), column: columnKind)
+            return
+        }
+        let previous = persistence.setCommentStatuses(ids, to: status)
+        guard !previous.isEmpty else { return }
+        ToastManager.shared.show(
+            L10n.tr("Set \(previous.count) cards to \(status.label)"),
+            undo: {
+                persistence.restoreCommentStatuses(previous)
+            },
+            duration: 5
+        )
+    }
+
     private func completeTasks(scope: CommentCompletionScope, commentIDs: Set<UUID>? = nil, column: BoardColumnKind? = nil) {
         guard !persistence.taskCompletionInFlight,
               let sessionID = persistence.appState.activeSessionID else { return }
@@ -1416,19 +1499,45 @@ struct PopoverContentView: View {
     }
 }
 
+// MARK: - Board Column Frame Preference
+
+private struct BoardTrayFramesKey: PreferenceKey {
+    static let defaultValue: [UUID: CGRect] = [:]
+    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+    }
+}
+
 // MARK: - Board Column View
 
 private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
     @ObservedObject private var localization = LocalizationManager.shared
     let column: BoardColumn
     let colorScheme: ColorScheme
+    let focusedCommentID: UUID?
     let keyboardScrollTarget: UUID?
+    @Binding var pendingRenameGroupID: UUID?
     @ObservedObject var cardDragState: BoardCardDragState
     @ObservedObject var persistence: CommentStore
+    let trayActions: CardGroupTrayActions
     @ViewBuilder let header: () -> HeaderContent
-    @ViewBuilder let cardView: (Comment) -> CardContent
+    @ViewBuilder let cardView: (Comment, Bool, (() -> Void)?) -> CardContent
 
     @State private var isDropTargeted = false
+    @State private var expandedGroupID: UUID?
+    @State private var hoveredTrayID: UUID?
+    @State private var isOverlayHovered = false
+    @State private var isOverlayMenuOpen = false
+    @State private var renamingGroupID: UUID?
+    @State private var expandTask: Task<Void, Never>?
+    @State private var collapseTask: Task<Void, Never>?
+    @State private var trayFrames: [UUID: CGRect] = [:]
+    @State private var columnBodyHeight: CGFloat = 0
+    @State private var measuredOverlayHeight: CGFloat = 0
+
+    private var coordinateSpaceName: String {
+        "boardColumnBody-\(column.kind)"
+    }
 
     private var statusColor: Color {
         CommentStatus.color(for: column.kind.targetStatus, colorScheme: colorScheme)
@@ -1444,6 +1553,115 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
 
     private var showDropHighlight: Bool {
         isDropTargeted && canAcceptDrop
+    }
+
+    private var focusedGroupID: UUID? {
+        guard let focusedCommentID else { return nil }
+        for item in column.items {
+            if case .group(let group, let members) = item,
+               members.contains(where: { $0.id == focusedCommentID }) {
+                return group.id
+            }
+        }
+        return nil
+    }
+
+    private var activeExpandedGroup: (group: CardGroup, members: [Comment])? {
+        guard let targetID = expandedGroupID ?? focusedGroupID else { return nil }
+        for item in column.items {
+            if case .group(let group, let members) = item, group.id == targetID {
+                return (group, members)
+            }
+        }
+        return nil
+    }
+
+    private var shouldKeepOverlayOpen: Bool {
+        isOverlayHovered
+            || (expandedGroupID != nil && hoveredTrayID == expandedGroupID)
+            || isOverlayMenuOpen
+            || (expandedGroupID != nil && renamingGroupID == expandedGroupID)
+            || cardDragState.draggingCommentID != nil
+            || (focusedGroupID != nil && focusedGroupID == expandedGroupID)
+    }
+
+    private func scrollItemID(for commentID: UUID) -> String? {
+        for item in column.items {
+            switch item {
+            case .card(let comment) where comment.id == commentID:
+                return item.id
+            case .group(_, let members) where members.contains(where: { $0.id == commentID }):
+                return item.id
+            default:
+                continue
+            }
+        }
+        return nil
+    }
+
+    private func handleTrayHover(groupID: UUID, hovering: Bool) {
+        if hovering {
+            hoveredTrayID = groupID
+            collapseTask?.cancel()
+            collapseTask = nil
+            if expandedGroupID == groupID { return }
+            expandTask?.cancel()
+            expandTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled, hoveredTrayID == groupID else { return }
+                withAnimation(.easeOut(duration: 0.14)) {
+                    expandedGroupID = groupID
+                }
+            }
+        } else {
+            if hoveredTrayID == groupID {
+                hoveredTrayID = nil
+            }
+            expandTask?.cancel()
+            expandTask = nil
+            scheduleCollapseIfNeeded()
+        }
+    }
+
+    private func handleOverlayHover(_ hovering: Bool) {
+        isOverlayHovered = hovering
+        if hovering {
+            collapseTask?.cancel()
+            collapseTask = nil
+        } else {
+            scheduleCollapseIfNeeded()
+        }
+    }
+
+    private func scheduleCollapseIfNeeded() {
+        collapseTask?.cancel()
+        collapseTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            if !shouldKeepOverlayOpen {
+                withAnimation(.easeIn(duration: 0.12)) {
+                    expandedGroupID = nil
+                }
+            }
+        }
+    }
+
+    private func collapseOverlayImmediately() {
+        expandTask?.cancel()
+        expandTask = nil
+        collapseTask?.cancel()
+        collapseTask = nil
+        isOverlayHovered = false
+        expandedGroupID = nil
+    }
+
+    private func overlayTopOffset(for groupID: UUID) -> CGFloat {
+        let padding: CGFloat = 8
+        let trayMinY = trayFrames[groupID]?.minY ?? padding
+        let maxAvailable = max(120, columnBodyHeight - padding * 2)
+        let effectiveHeight = min(measuredOverlayHeight > 0 ? measuredOverlayHeight : 140, maxAvailable)
+        let clampedTop = min(trayMinY, max(padding, columnBodyHeight - padding - effectiveHeight))
+        return max(padding, clampedTop)
     }
 
     var body: some View {
@@ -1478,13 +1696,61 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
                     .transition(.opacity)
             }
 
-            ZStack {
+            ZStack(alignment: .topLeading) {
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(spacing: 8) {
-                            ForEach(column.comments) { comment in
-                                cardView(comment)
-                                    .id(comment.id)
+                            ForEach(column.items) { item in
+                                switch item {
+                                case .card(let comment):
+                                    cardView(comment, true, nil)
+                                        .id(item.id)
+                                case .group(let group, let members):
+                                    CardGroupTrayView(
+                                        group: group,
+                                        comments: members,
+                                        status: column.kind.targetStatus,
+                                        colorScheme: colorScheme,
+                                        isRenaming: renamingGroupID == group.id && expandedGroupID != group.id,
+                                        actions: trayActions,
+                                        onStartRename: { renamingGroupID = group.id },
+                                        onEndRename: {
+                                            if renamingGroupID == group.id { renamingGroupID = nil }
+                                            if pendingRenameGroupID == group.id { pendingRenameGroupID = nil }
+                                        },
+                                        onHoverTray: { hovering in
+                                            handleTrayHover(groupID: group.id, hovering: hovering)
+                                        },
+                                        onStatusMenuOpenChanged: { open in
+                                            isOverlayMenuOpen = open
+                                            if !open { scheduleCollapseIfNeeded() }
+                                        },
+                                        onDragHeader: {
+                                            cardDragState.beginGroupDrag(
+                                                groupID: group.id,
+                                                status: column.kind.targetStatus
+                                            )
+                                            return NSItemProvider(
+                                                object: CommentListQuery.groupDragPayload(
+                                                    groupID: group.id,
+                                                    status: column.kind.targetStatus
+                                                ) as NSString
+                                            )
+                                        },
+                                        cardView: { comment in
+                                            cardView(comment, false, nil)
+                                        }
+                                    )
+                                    .background(
+                                        GeometryReader { geo in
+                                            Color.clear.preference(
+                                                key: BoardTrayFramesKey.self,
+                                                value: [group.id: geo.frame(in: .named(coordinateSpaceName))]
+                                            )
+                                        }
+                                    )
+                                    .id(item.id)
+                                }
                             }
                         }
                         .padding(8)
@@ -1496,9 +1762,9 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
                     .scrollIndicators(.never)
                     .background(ScrollerHider())
                     .onRemarcChange(of: keyboardScrollTarget) { target in
-                        guard let target, column.comments.contains(where: { $0.id == target }) else { return }
+                        guard let target, let itemID = scrollItemID(for: target) else { return }
                         withAnimation(.easeInOut(duration: 0.15)) {
-                            proxy.scrollTo(target)
+                            proxy.scrollTo(itemID)
                         }
                     }
                 }
@@ -1509,8 +1775,71 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
                         .foregroundStyle(.primary.opacity(0.4))
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 12)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .allowsHitTesting(false)
                 }
+
+                if let expanded = activeExpandedGroup {
+                    CardGroupTrayOverlayView(
+                        group: expanded.group,
+                        comments: expanded.members,
+                        status: column.kind.targetStatus,
+                        colorScheme: colorScheme,
+                        maxHeight: max(140, columnBodyHeight - 16),
+                        isRenaming: renamingGroupID == expanded.group.id,
+                        actions: trayActions,
+                        onStartRename: { renamingGroupID = expanded.group.id },
+                        onEndRename: {
+                            if renamingGroupID == expanded.group.id { renamingGroupID = nil }
+                            if pendingRenameGroupID == expanded.group.id { pendingRenameGroupID = nil }
+                            scheduleCollapseIfNeeded()
+                        },
+                        onHoverOverlay: { hovering in
+                            handleOverlayHover(hovering)
+                        },
+                        onStatusMenuOpenChanged: { open in
+                            isOverlayMenuOpen = open
+                            if !open { scheduleCollapseIfNeeded() }
+                        },
+                        onDragHeader: {
+                            cardDragState.beginGroupDrag(
+                                groupID: expanded.group.id,
+                                status: column.kind.targetStatus
+                            )
+                            return NSItemProvider(
+                                object: CommentListQuery.groupDragPayload(
+                                    groupID: expanded.group.id,
+                                    status: column.kind.targetStatus
+                                ) as NSString
+                            )
+                        },
+                        onMeasuredHeight: { height in
+                            measuredOverlayHeight = height
+                        },
+                        cardView: { comment in
+                            cardView(comment, false) {
+                                collapseOverlayImmediately()
+                            }
+                        }
+                    )
+                    .padding(.horizontal, 8)
+                    .offset(y: overlayTopOffset(for: expanded.group.id))
+                    .zIndex(20)
+                    .transition(.opacity)
+                }
+            }
+            .coordinateSpace(name: coordinateSpaceName)
+            .background(
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { columnBodyHeight = geo.size.height }
+                        .onRemarcChange(of: geo.size.height) { newHeight in
+                            columnBodyHeight = newHeight
+                        }
+                }
+            )
+            .onPreferenceChange(BoardTrayFramesKey.self) { frames in
+                trayFrames = frames
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -1529,6 +1858,35 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .animation(.easeInOut(duration: 0.15), value: showDropHighlight)
+        .onRemarcChange(of: cardDragState.draggingCommentID) { draggingID in
+            if draggingID == nil && !shouldKeepOverlayOpen {
+                collapseOverlayImmediately()
+            }
+        }
+        .onRemarcChange(of: pendingRenameGroupID) { targetID in
+            guard let targetID else { return }
+            let hasGroup = column.items.contains {
+                if case .group(let group, _) = $0 { return group.id == targetID }
+                return false
+            }
+            if hasGroup {
+                renamingGroupID = targetID
+            }
+        }
+        .onRemarcChange(of: column.items.map(\.id)) { _ in
+            if let expanded = expandedGroupID {
+                let stillExists = column.items.contains {
+                    if case .group(let group, _) = $0 { return group.id == expanded }
+                    return false
+                }
+                if !stillExists {
+                    collapseOverlayImmediately()
+                }
+            }
+        }
+        .onDisappear {
+            collapseOverlayImmediately()
+        }
         .modifier(CommentDropTargetModifier(
             enabled: true,
             isTargeted: $isDropTargeted,
@@ -1542,25 +1900,37 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
 // MARK: - Board Card Drag State
 
 @MainActor
-private final class BoardCardDragState: ObservableObject {
+final class BoardCardDragState: ObservableObject {
     @Published var draggingCommentID: UUID?
+    @Published var draggingGroup: (UUID, CommentStatus)?
 
     private var cleanupTask: Task<Void, Never>?
     private var isCommittingDrop = false
 
     func beginDrag(commentID: UUID) {
+        draggingGroup = nil
+        draggingCommentID = commentID
+        startMouseReleaseWatch()
+    }
+
+    func beginGroupDrag(groupID: UUID, status: CommentStatus) {
+        draggingCommentID = nil
+        draggingGroup = (groupID, status)
+        startMouseReleaseWatch()
+    }
+
+    private func startMouseReleaseWatch() {
         cleanupTask?.cancel()
         isCommittingDrop = false
-        draggingCommentID = commentID
         cleanupTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
                 guard let self, !Task.isCancelled else { return }
-                guard self.draggingCommentID != nil else { return }
+                guard self.draggingCommentID != nil || self.draggingGroup != nil else { return }
                 if NSEvent.pressedMouseButtons & 1 == 0 {
                     try? await Task.sleep(for: .milliseconds(250))
                     guard !Task.isCancelled else { return }
-                    if self.draggingCommentID != nil && !self.isCommittingDrop {
+                    if (self.draggingCommentID != nil || self.draggingGroup != nil) && !self.isCommittingDrop {
                         withAnimation(.easeInOut(duration: 0.15)) {
                             self.reset()
                         }
@@ -1589,10 +1959,11 @@ private final class BoardCardDragState: ObservableObject {
         cleanupTask = nil
         isCommittingDrop = false
         draggingCommentID = nil
+        draggingGroup = nil
     }
 }
 
-private struct CommentDropTargetModifier: ViewModifier {
+struct CommentDropTargetModifier: ViewModifier {
     let enabled: Bool
     @Binding var isTargeted: Bool
     let targetStatus: CommentStatus

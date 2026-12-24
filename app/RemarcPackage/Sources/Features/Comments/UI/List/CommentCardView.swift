@@ -33,6 +33,8 @@ struct CommentCardView: View {
     /// Active search terms; matches are highlighted in the reference and body.
     var searchTerms: [String] = []
     var layout: CardLayout = .inline
+    var showsStatus: Bool = true
+    var onBeforeOpenEditor: (() -> Void)? = nil
 
     @ObservedObject private var persistence = AppServices.shared.comments
     @ObservedObject private var settings = SettingsManager.shared
@@ -127,11 +129,13 @@ struct CommentCardView: View {
         .modifier(CardSurfaceModifier(isHovered: isHovered))
         .contentShape(RoundedRectangle(cornerRadius: WorkspaceMetrics.cardCornerRadius, style: .continuous))
         .onTapGesture {
+            onBeforeOpenEditor?()
             FloatingEditorController.shared.showForEdit(comment: comment)
         }
         .help(L10n.tr("Open details"))
         .accessibilityElement(children: .contain)
         .accessibilityAction(named: L10n.tr("Open details")) {
+            onBeforeOpenEditor?()
             FloatingEditorController.shared.showForEdit(comment: comment)
         }
         .contextMenu {
@@ -220,8 +224,10 @@ struct CommentCardView: View {
                 .fixedSize()
             }
 
-            StatusDotView(comment: comment, compact: true)
-                .fixedSize()
+            if showsStatus {
+                StatusDotView(comment: comment, compact: true)
+                    .fixedSize()
+            }
         }
         .frame(height: 22)
     }
