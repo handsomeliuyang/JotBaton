@@ -49,7 +49,6 @@ struct PopoverContentView: View {
     @StateObject private var cardDragState = BoardCardDragState()
     @State private var isTasksTabDropTargeted = false
     @State private var completingColumn: BoardColumnKind?
-    @State private var pendingRenameGroupID: UUID?
     @FocusState private var isSearchFieldFocused: Bool
 
     /// Reopening the panel within this window resumes the previous search.
@@ -729,7 +728,6 @@ struct PopoverContentView: View {
                     colorScheme: colorScheme,
                     focusedCommentID: focusedCommentID,
                     keyboardScrollTarget: keyboardScrollTarget,
-                    pendingRenameGroupID: $pendingRenameGroupID,
                     cardDragState: cardDragState,
                     persistence: persistence,
                     trayActions: trayActions,
@@ -853,7 +851,8 @@ struct PopoverContentView: View {
         let tasksCount = model.sessionCounts.active
         let secondaryCount = model.sessionCounts.deferred + model.sessionCounts.snippets
         let tasksDropEnabled = listMode == .snippets && !modeSwitchDisabled
-        let tasksDropHighlighted = tasksDropEnabled && isTasksTabDropTargeted && cardDragState.draggingCommentID != nil
+        let tasksDropHighlighted = tasksDropEnabled && isTasksTabDropTargeted
+            && (cardDragState.draggingCommentID != nil || cardDragState.draggingGroup != nil)
 
         return HStack(spacing: 6) {
             HStack(spacing: 2) {
@@ -1499,12 +1498,271 @@ struct PopoverContentView: View {
     }
 }
 
-// MARK: - Board Column Frame Preference
+// MARK: - Board Column Frame Preferences & Drop State
 
 private struct BoardTrayFramesKey: PreferenceKey {
     static let defaultValue: [UUID: CGRect] = [:]
     static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
         value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+    }
+}
+
+private struct BoardCardFramesKey: PreferenceKey {
+    static let defaultValue: [UUID: CGRect] = [:]
+    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+    }
+}
+
+private enum BoardDropTarget: Equatable, Sendable {
+    case none
+    case blankChangeStatus
+    case blankUngroup
+    case tray(UUID)
+    case cardCreateGroup(UUID)
+}
+
+@MainActor
+private final class BoardColumnDropController: ObservableObject {
+    @Published var activeTarget: BoardDropTarget = .none
+    @Published private(set) var isPendingCardHover = false
+    private var hoveringCardID: UUID?
+    private var cardHoverTask: Task<Void, Never>?
+
+    func updateHover(
+        at location: CGPoint,
+        column: BoardColumn,
+        expandedGroupID: UUID?,
+        expandedOverlayFrame: CGRect,
+        trayFrames: [UUID: CGRect],
+        cardFrames: [UUID: CGRect],
+        dragState: BoardCardDragState,
+        persistence: CommentStore
+    ) {
+        if let (_, sourceStatus) = dragState.draggingGroup {
+            cancelCardHover()
+            activeTarget = sourceStatus != column.kind.targetStatus ? .blankChangeStatus : .none
+            return
+        }
+
+        guard let draggingID = dragState.draggingCommentID,
+              let dragged = persistence.activeComments.first(where: { $0.id == draggingID }) else {
+            reset()
+            return
+        }
+
+        let draggedGroupID = persistence.activeCardGroup(for: dragged)?.id
+        let isSameColumn = dragged.status == column.kind.targetStatus
+        let fallbackBlank: BoardDropTarget = {
+            if !isSameColumn { return .blankChangeStatus }
+            if draggedGroupID != nil { return .blankUngroup }
+            return .none
+        }()
+
+        // Hit-test the expanded floating tray overlay first since it sits above underlying items.
+        if let expandedID = expandedGroupID,
+           expandedOverlayFrame != .zero,
+           expandedOverlayFrame.contains(location) {
+            cancelCardHover()
+            activeTarget = (draggedGroupID == expandedID && isSameColumn) ? .none : .tray(expandedID)
+            return
+        }
+
+        // Hit-test collapsed trays.
+        for item in column.items {
+            if case .group(let group, _) = item,
+               let frame = trayFrames[group.id],
+               frame.contains(location) {
+                cancelCardHover()
+                activeTarget = (draggedGroupID == group.id && isSameColumn) ? .none : .tray(group.id)
+                return
+            }
+        }
+
+        // Hit-test loose ungrouped cards (requires 0.4s hover to arm group creation).
+        for item in column.items {
+            if case .card(let card) = item,
+               card.id != dragged.id,
+               let frame = cardFrames[card.id],
+               frame.contains(location) {
+                if hoveringCardID == card.id {
+                    if activeTarget != .cardCreateGroup(card.id) {
+                        activeTarget = fallbackBlank
+                    }
+                } else {
+                    hoveringCardID = card.id
+                    isPendingCardHover = true
+                    activeTarget = fallbackBlank
+                    cardHoverTask?.cancel()
+                    let targetCardID = card.id
+                    cardHoverTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .milliseconds(400))
+                        guard let self, !Task.isCancelled, self.hoveringCardID == targetCardID else { return }
+                        self.isPendingCardHover = false
+                        withAnimation(.easeInOut(duration: 0.12)) {
+                            self.activeTarget = .cardCreateGroup(targetCardID)
+                        }
+                    }
+                }
+                return
+            }
+        }
+
+        // Column blank area.
+        cancelCardHover()
+        activeTarget = fallbackBlank
+    }
+
+    func cancelCardHover() {
+        cardHoverTask?.cancel()
+        cardHoverTask = nil
+        hoveringCardID = nil
+        isPendingCardHover = false
+    }
+
+    func reset() {
+        cancelCardHover()
+        activeTarget = .none
+    }
+}
+
+@MainActor
+private struct BoardColumnDropDelegate: DropDelegate {
+    let column: BoardColumn
+    let expandedGroupID: UUID?
+    let expandedOverlayFrame: CGRect
+    let trayFrames: [UUID: CGRect]
+    let cardFrames: [UUID: CGRect]
+    let cardDragState: BoardCardDragState
+    let persistence: CommentStore
+    let controller: BoardColumnDropController
+
+    func validateDrop(info: DropInfo) -> Bool {
+        cardDragState.draggingCommentID != nil || cardDragState.draggingGroup != nil
+    }
+
+    func dropEntered(info: DropInfo) {
+        controller.updateHover(
+            at: info.location,
+            column: column,
+            expandedGroupID: expandedGroupID,
+            expandedOverlayFrame: expandedOverlayFrame,
+            trayFrames: trayFrames,
+            cardFrames: cardFrames,
+            dragState: cardDragState,
+            persistence: persistence
+        )
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        controller.updateHover(
+            at: info.location,
+            column: column,
+            expandedGroupID: expandedGroupID,
+            expandedOverlayFrame: expandedOverlayFrame,
+            trayFrames: trayFrames,
+            cardFrames: cardFrames,
+            dragState: cardDragState,
+            persistence: persistence
+        )
+        let acceptable = controller.activeTarget != .none || controller.isPendingCardHover
+        return DropProposal(operation: acceptable ? .move : .cancel)
+    }
+
+    func dropExited(info: DropInfo) {
+        controller.reset()
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let resolvedTarget = controller.activeTarget
+        controller.reset()
+
+        guard resolvedTarget != .none else {
+            cardDragState.reset()
+            return false
+        }
+        guard let provider = info.itemProviders(for: [.plainText]).first else {
+            cardDragState.reset()
+            return false
+        }
+
+        cardDragState.beginCommit()
+        let dragState = cardDragState
+        let store = persistence
+        let destinationStatus = column.kind.targetStatus
+
+        _ = provider.loadObject(ofClass: NSString.self) { object, _ in
+            let payload = object as? String
+            let commentID = payload.flatMap(CommentListQuery.commentID(fromDragPayload:))
+            let groupDrag = payload.flatMap(CommentListQuery.groupDrag(fromPayload:))
+            Task { @MainActor in
+                if let (groupID, sourceStatus) = groupDrag {
+                    if resolvedTarget == .blankChangeStatus {
+                        dragState.finishGroupDrop(
+                            groupID: groupID,
+                            from: sourceStatus,
+                            to: destinationStatus,
+                            persistence: store
+                        )
+                    } else {
+                        dragState.reset()
+                    }
+                    return
+                }
+
+                defer { dragState.reset() }
+                guard let commentID,
+                      let dragged = store.activeComments.first(where: { $0.id == commentID }) else {
+                    return
+                }
+
+                switch resolvedTarget {
+                case .none:
+                    break
+
+                case .blankChangeStatus:
+                    if dragged.status != destinationStatus {
+                        store.setCommentStatus(commentID, to: destinationStatus)
+                    }
+
+                case .blankUngroup:
+                    if store.activeCardGroup(for: dragged) != nil {
+                        store.removeCommentsFromGroup([commentID])
+                        ToastManager.shared.show(L10n.tr("Removed from group"))
+                    }
+
+                case .tray(let targetGroupID):
+                    guard let targetGroup = store.cardGroup(id: targetGroupID) else { return }
+                    if dragged.status != destinationStatus {
+                        store.setCommentStatus(commentID, to: destinationStatus)
+                    }
+                    if dragged.groupID != targetGroupID {
+                        store.addComments([commentID], toGroup: targetGroupID)
+                        CardGroupPreferences.lastUsedGroupID = targetGroupID
+                        ToastManager.shared.show(L10n.tr("Added to \"\(targetGroup.name)\""))
+                    }
+
+                case .cardCreateGroup(let targetCardID):
+                    guard targetCardID != commentID,
+                          store.activeComments.contains(where: { $0.id == targetCardID }) else {
+                        return
+                    }
+                    if dragged.status != destinationStatus {
+                        store.setCommentStatus(commentID, to: destinationStatus)
+                    }
+                    if let created = store.createCardGroup(
+                        named: L10n.tr("New Group"),
+                        with: [targetCardID, commentID],
+                        in: dragged.sessionID
+                    ) {
+                        CardGroupPreferences.lastUsedGroupID = created.id
+                        dragState.pendingRenameGroupID = created.id
+                        ToastManager.shared.show(L10n.tr("Created group \"\(created.name)\""))
+                    }
+                }
+            }
+        }
+        return true
     }
 }
 
@@ -1516,14 +1774,14 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
     let colorScheme: ColorScheme
     let focusedCommentID: UUID?
     let keyboardScrollTarget: UUID?
-    @Binding var pendingRenameGroupID: UUID?
     @ObservedObject var cardDragState: BoardCardDragState
     @ObservedObject var persistence: CommentStore
     let trayActions: CardGroupTrayActions
     @ViewBuilder let header: () -> HeaderContent
     @ViewBuilder let cardView: (Comment, Bool, (() -> Void)?) -> CardContent
 
-    @State private var isDropTargeted = false
+    @StateObject private var dropController = BoardColumnDropController()
+    @State private var isHeaderDropTargeted = false
     @State private var expandedGroupID: UUID?
     @State private var hoveredTrayID: UUID?
     @State private var isOverlayHovered = false
@@ -1532,6 +1790,8 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
     @State private var expandTask: Task<Void, Never>?
     @State private var collapseTask: Task<Void, Never>?
     @State private var trayFrames: [UUID: CGRect] = [:]
+    @State private var cardFrames: [UUID: CGRect] = [:]
+    @State private var expandedOverlayFrame: CGRect = .zero
     @State private var columnBodyHeight: CGFloat = 0
     @State private var measuredOverlayHeight: CGFloat = 0
 
@@ -1543,7 +1803,10 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
         CommentStatus.color(for: column.kind.targetStatus, colorScheme: colorScheme)
     }
 
-    private var canAcceptDrop: Bool {
+    private var canHeaderAcceptDrop: Bool {
+        if let (_, sourceStatus) = cardDragState.draggingGroup {
+            return sourceStatus != column.kind.targetStatus
+        }
         guard let draggingID = cardDragState.draggingCommentID,
               let dragged = persistence.activeComments.first(where: { $0.id == draggingID }) else {
             return false
@@ -1551,8 +1814,22 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
         return dragged.status != column.kind.targetStatus
     }
 
-    private var showDropHighlight: Bool {
-        isDropTargeted && canAcceptDrop
+    private var columnDropBannerText: String? {
+        if isHeaderDropTargeted && canHeaderAcceptDrop {
+            return L10n.tr("Drop to set as \(column.kind.title)")
+        }
+        switch dropController.activeTarget {
+        case .blankChangeStatus:
+            return L10n.tr("Drop to set as \(column.kind.title)")
+        case .blankUngroup:
+            return L10n.tr("Drop to remove from group")
+        case .none, .tray, .cardCreateGroup:
+            return nil
+        }
+    }
+
+    private var showColumnBorderHighlight: Bool {
+        columnDropBannerText != nil
     }
 
     private var focusedGroupID: UUID? {
@@ -1641,6 +1918,7 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
             if !shouldKeepOverlayOpen {
                 withAnimation(.easeIn(duration: 0.12)) {
                     expandedGroupID = nil
+                    expandedOverlayFrame = .zero
                 }
             }
         }
@@ -1653,6 +1931,7 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
         collapseTask = nil
         isOverlayHovered = false
         expandedGroupID = nil
+        expandedOverlayFrame = .zero
     }
 
     private func overlayTopOffset(for groupID: UUID) -> CGFloat {
@@ -1664,16 +1943,34 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
         return max(padding, clampedTop)
     }
 
+    private func checkPendingRename() {
+        guard let targetID = cardDragState.pendingRenameGroupID else { return }
+        let hasGroup = column.items.contains {
+            if case .group(let group, _) = $0 { return group.id == targetID }
+            return false
+        }
+        if hasGroup {
+            renamingGroupID = targetID
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             header()
+                .modifier(CommentDropTargetModifier(
+                    enabled: true,
+                    isTargeted: $isHeaderDropTargeted,
+                    targetStatus: column.kind.targetStatus,
+                    cardDragState: cardDragState,
+                    persistence: persistence
+                ))
 
             Rectangle()
                 .fill(Color.remarcHairline(for: colorScheme))
                 .frame(height: 1)
 
-            if showDropHighlight {
-                Text(L10n.tr("Drop to set as \(column.kind.title)"))
+            if let bannerText = columnDropBannerText {
+                Text(bannerText)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(statusColor)
                     .frame(maxWidth: .infinity)
@@ -1703,20 +2000,54 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
                             ForEach(column.items) { item in
                                 switch item {
                                 case .card(let comment):
-                                    cardView(comment, true, nil)
-                                        .id(item.id)
+                                    let isCreateGroupTarget = dropController.activeTarget == .cardCreateGroup(comment.id)
+                                    VStack(spacing: 6) {
+                                        cardView(comment, true, nil)
+                                            .overlay {
+                                                if isCreateGroupTarget {
+                                                    RoundedRectangle(cornerRadius: WorkspaceMetrics.cardCornerRadius, style: .continuous)
+                                                        .strokeBorder(statusColor, lineWidth: 1.5)
+                                                        .allowsHitTesting(false)
+                                                }
+                                            }
+                                        if isCreateGroupTarget {
+                                            CardGroupDropPromptBar(
+                                                text: L10n.tr("Drop to create a group"),
+                                                tint: statusColor,
+                                                colorScheme: colorScheme
+                                            )
+                                        }
+                                    }
+                                    .background(
+                                        GeometryReader { geo in
+                                            Color.clear.preference(
+                                                key: BoardCardFramesKey.self,
+                                                value: [comment.id: geo.frame(in: .named(coordinateSpaceName))]
+                                            )
+                                        }
+                                    )
+                                    .id(item.id)
+
                                 case .group(let group, let members):
+                                    let isTrayDropTarget = dropController.activeTarget == .tray(group.id)
+                                    let isDraggingThisTray = cardDragState.draggingGroup?.0 == group.id
+                                        && cardDragState.draggingGroup?.1 == column.kind.targetStatus
                                     CardGroupTrayView(
                                         group: group,
                                         comments: members,
                                         status: column.kind.targetStatus,
                                         colorScheme: colorScheme,
                                         isRenaming: renamingGroupID == group.id && expandedGroupID != group.id,
+                                        isDropHighlighted: isTrayDropTarget,
+                                        dropPrompt: isTrayDropTarget ? L10n.tr("Drop to add to \"\(group.name)\"") : nil,
+                                        isHeaderDragging: isDraggingThisTray,
                                         actions: trayActions,
                                         onStartRename: { renamingGroupID = group.id },
                                         onEndRename: {
                                             if renamingGroupID == group.id { renamingGroupID = nil }
-                                            if pendingRenameGroupID == group.id { pendingRenameGroupID = nil }
+                                            if cardDragState.pendingRenameGroupID == group.id {
+                                                cardDragState.pendingRenameGroupID = nil
+                                            }
                                         },
                                         onHoverTray: { hovering in
                                             handleTrayHover(groupID: group.id, hovering: hovering)
@@ -1769,7 +2100,7 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
                     }
                 }
 
-                if column.comments.isEmpty && !showDropHighlight {
+                if column.comments.isEmpty && !showColumnBorderHighlight {
                     Text(column.kind.emptyText)
                         .font(.system(size: 11.5))
                         .foregroundStyle(.primary.opacity(0.4))
@@ -1780,6 +2111,7 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
                 }
 
                 if let expanded = activeExpandedGroup {
+                    let isOverlayDropTarget = dropController.activeTarget == .tray(expanded.group.id)
                     CardGroupTrayOverlayView(
                         group: expanded.group,
                         comments: expanded.members,
@@ -1787,11 +2119,15 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
                         colorScheme: colorScheme,
                         maxHeight: max(140, columnBodyHeight - 16),
                         isRenaming: renamingGroupID == expanded.group.id,
+                        isDropHighlighted: isOverlayDropTarget,
+                        dropPrompt: isOverlayDropTarget ? L10n.tr("Drop to add to \"\(expanded.group.name)\"") : nil,
                         actions: trayActions,
                         onStartRename: { renamingGroupID = expanded.group.id },
                         onEndRename: {
                             if renamingGroupID == expanded.group.id { renamingGroupID = nil }
-                            if pendingRenameGroupID == expanded.group.id { pendingRenameGroupID = nil }
+                            if cardDragState.pendingRenameGroupID == expanded.group.id {
+                                cardDragState.pendingRenameGroupID = nil
+                            }
                             scheduleCollapseIfNeeded()
                         },
                         onHoverOverlay: { hovering in
@@ -1822,8 +2158,19 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
                             }
                         }
                     )
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear
+                                .onAppear {
+                                    expandedOverlayFrame = geo.frame(in: .named(coordinateSpaceName))
+                                }
+                                .onRemarcChange(of: geo.frame(in: .named(coordinateSpaceName))) { frame in
+                                    expandedOverlayFrame = frame
+                                }
+                        }
+                    )
                     .padding(.horizontal, 8)
-                    .offset(y: overlayTopOffset(for: expanded.group.id))
+                    .padding(.top, overlayTopOffset(for: expanded.group.id))
                     .zIndex(20)
                     .transition(.opacity)
                 }
@@ -1841,6 +2188,22 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
             .onPreferenceChange(BoardTrayFramesKey.self) { frames in
                 trayFrames = frames
             }
+            .onPreferenceChange(BoardCardFramesKey.self) { frames in
+                cardFrames = frames
+            }
+            .onDrop(
+                of: [.plainText],
+                delegate: BoardColumnDropDelegate(
+                    column: column,
+                    expandedGroupID: activeExpandedGroup?.group.id,
+                    expandedOverlayFrame: expandedOverlayFrame,
+                    trayFrames: trayFrames,
+                    cardFrames: cardFrames,
+                    cardDragState: cardDragState,
+                    persistence: persistence,
+                    controller: dropController
+                )
+            )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1851,29 +2214,31 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
         .overlay {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(
-                    showDropHighlight ? statusColor : Color.remarcHairline(for: colorScheme),
-                    lineWidth: showDropHighlight ? 1.5 : 1
+                    showColumnBorderHighlight ? statusColor : Color.remarcHairline(for: colorScheme),
+                    lineWidth: showColumnBorderHighlight ? 1.5 : 1
                 )
                 .allowsHitTesting(false)
         }
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .animation(.easeInOut(duration: 0.15), value: showDropHighlight)
+        .animation(.easeInOut(duration: 0.15), value: showColumnBorderHighlight)
         .onRemarcChange(of: cardDragState.draggingCommentID) { draggingID in
-            if draggingID == nil && !shouldKeepOverlayOpen {
-                collapseOverlayImmediately()
+            if draggingID == nil {
+                dropController.reset()
+                if !shouldKeepOverlayOpen {
+                    collapseOverlayImmediately()
+                }
             }
         }
-        .onRemarcChange(of: pendingRenameGroupID) { targetID in
-            guard let targetID else { return }
-            let hasGroup = column.items.contains {
-                if case .group(let group, _) = $0 { return group.id == targetID }
-                return false
+        .onRemarcChange(of: cardDragState.draggingGroup?.0) { groupID in
+            if groupID == nil {
+                dropController.reset()
             }
-            if hasGroup {
-                renamingGroupID = targetID
-            }
+        }
+        .onRemarcChange(of: cardDragState.pendingRenameGroupID) { _ in
+            checkPendingRename()
         }
         .onRemarcChange(of: column.items.map(\.id)) { _ in
+            checkPendingRename()
             if let expanded = expandedGroupID {
                 let stillExists = column.items.contains {
                     if case .group(let group, _) = $0 { return group.id == expanded }
@@ -1885,15 +2250,9 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
             }
         }
         .onDisappear {
+            dropController.reset()
             collapseOverlayImmediately()
         }
-        .modifier(CommentDropTargetModifier(
-            enabled: true,
-            isTargeted: $isDropTargeted,
-            targetStatus: column.kind.targetStatus,
-            cardDragState: cardDragState,
-            persistence: persistence
-        ))
     }
 }
 
@@ -1903,6 +2262,7 @@ private struct BoardColumnView<HeaderContent: View, CardContent: View>: View {
 final class BoardCardDragState: ObservableObject {
     @Published var draggingCommentID: UUID?
     @Published var draggingGroup: (UUID, CommentStatus)?
+    @Published var pendingRenameGroupID: UUID?
 
     private var cleanupTask: Task<Void, Never>?
     private var isCommittingDrop = false
@@ -1954,6 +2314,29 @@ final class BoardCardDragState: ObservableObject {
         persistence.setCommentStatus(commentID, to: targetStatus)
     }
 
+    func finishGroupDrop(
+        groupID: UUID,
+        from sourceStatus: CommentStatus,
+        to targetStatus: CommentStatus,
+        persistence: CommentStore
+    ) {
+        defer { reset() }
+        guard sourceStatus != targetStatus else { return }
+        let ids = persistence.activeComments
+            .filter { $0.groupID == groupID && $0.status == sourceStatus }
+            .map(\.id)
+        guard !ids.isEmpty else { return }
+        let previous = persistence.setCommentStatuses(ids, to: targetStatus)
+        guard !previous.isEmpty else { return }
+        ToastManager.shared.show(
+            L10n.tr("Set \(previous.count) cards to \(targetStatus.label)"),
+            undo: {
+                persistence.restoreCommentStatuses(previous)
+            },
+            duration: 5
+        )
+    }
+
     func reset() {
         cleanupTask?.cancel()
         cleanupTask = nil
@@ -1973,7 +2356,9 @@ struct CommentDropTargetModifier: ViewModifier {
     func body(content: Content) -> some View {
         if enabled {
             content.onDrop(of: [.plainText], isTargeted: $isTargeted) { providers in
-                guard cardDragState.draggingCommentID != nil else { return false }
+                guard cardDragState.draggingCommentID != nil || cardDragState.draggingGroup != nil else {
+                    return false
+                }
                 guard let provider = providers.first else {
                     cardDragState.reset()
                     return false
@@ -1985,9 +2370,17 @@ struct CommentDropTargetModifier: ViewModifier {
                 _ = provider.loadObject(ofClass: NSString.self) { object, _ in
                     let payload = object as? String
                     let commentID = payload.flatMap(CommentListQuery.commentID(fromDragPayload:))
+                    let groupDrag = payload.flatMap(CommentListQuery.groupDrag(fromPayload:))
                     Task { @MainActor in
                         if let commentID {
                             dragState.finishDrop(commentID: commentID, targetStatus: destinationStatus, persistence: store)
+                        } else if let (groupID, sourceStatus) = groupDrag {
+                            dragState.finishGroupDrop(
+                                groupID: groupID,
+                                from: sourceStatus,
+                                to: destinationStatus,
+                                persistence: store
+                            )
                         } else {
                             dragState.reset()
                         }

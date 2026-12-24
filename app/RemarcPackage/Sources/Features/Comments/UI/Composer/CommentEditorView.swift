@@ -17,7 +17,9 @@ struct CommentEditorView: View {
     @State private var isSaveHovered = false
     @State private var isAttachHovered = false
     @State private var editorSessionID: UUID?
+    @State private var previousEditorSessionID: UUID?
     @State private var editorStatus: CommentStatus = .open
+    @State private var editorGroup: CardGroupSelection = .none
 
     let screenshotImagePath: String?
     let referenceText: String?
@@ -185,6 +187,13 @@ struct CommentEditorView: View {
                     comment: comment
                 )
 
+                GroupPickerPill(
+                    selection: $editorGroup,
+                    mode: comment != nil ? .edit : .create,
+                    sessionID: editorSessionID,
+                    comment: comment
+                )
+
                 Button(action: pickAttachmentImage) {
                     Image(systemName: "paperclip")
                         .font(.system(size: 12))
@@ -232,13 +241,29 @@ struct CommentEditorView: View {
         .onAppear {
             guard floatingController.isCurrentPresentation(presentationGeneration) else { return }
             isFocused = true
-            editorSessionID = comment?.sessionID ?? FloatingEditorController.shared.targetSessionID
+            let initialSession = comment?.sessionID ?? FloatingEditorController.shared.targetSessionID
+            previousEditorSessionID = initialSession
+            editorSessionID = initialSession
             editorStatus = comment.flatMap { existing in
                 AppServices.shared.comments.appState.comments.first(where: { $0.id == existing.id })?.status ?? existing.status
             } ?? FloatingEditorController.shared.targetStatus
+            if let existing = comment {
+                let live = AppServices.shared.comments.appState.comments.first(where: { $0.id == existing.id }) ?? existing
+                if let group = AppServices.shared.comments.activeCardGroup(for: live) {
+                    editorGroup = .existing(group.id)
+                } else {
+                    editorGroup = .none
+                }
+            } else {
+                editorGroup = FloatingEditorController.shared.targetGroup
+            }
         }
         .onRemarcChange(of: editorSessionID) { newValue in
             guard floatingController.isCurrentPresentation(presentationGeneration) else { return }
+            if previousEditorSessionID != newValue {
+                previousEditorSessionID = newValue
+                editorGroup = .none
+            }
             if comment == nil {
                 FloatingEditorController.shared.targetSessionID = newValue
             }
@@ -247,6 +272,12 @@ struct CommentEditorView: View {
             guard floatingController.isCurrentPresentation(presentationGeneration) else { return }
             if comment == nil {
                 FloatingEditorController.shared.targetStatus = newValue
+            }
+        }
+        .onRemarcChange(of: editorGroup) { newValue in
+            guard floatingController.isCurrentPresentation(presentationGeneration) else { return }
+            if comment == nil {
+                FloatingEditorController.shared.targetGroup = newValue
             }
         }
         .onRemarcChange(of: commentText) { newValue in

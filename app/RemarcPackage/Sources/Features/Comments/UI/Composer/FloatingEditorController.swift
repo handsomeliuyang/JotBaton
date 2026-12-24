@@ -25,8 +25,15 @@ public final class FloatingEditorController: ObservableObject {
     @Published public var isVisible: Bool = false
     @Published public var currentText: String = ""
     @Published public var currentAttachments: [String] = []
-    @Published public var targetSessionID: UUID?
+    @Published public var targetSessionID: UUID? {
+        didSet {
+            if oldValue != targetSessionID {
+                targetGroup = .none
+            }
+        }
+    }
     @Published public var targetStatus: CommentStatus = .open
+    @Published public var targetGroup: CardGroupSelection = .none
     @Published public private(set) var saveFeedbackTrigger: Int = 0
     @Published public private(set) var validationFeedbackTrigger: Int = 0
     @Published public private(set) var editorWidth: CGFloat = WorkspaceMetrics.editorDefaultWidth
@@ -62,6 +69,11 @@ public final class FloatingEditorController: ObservableObject {
 
     /// Show editor for editing an existing comment
     public func showForEdit(comment: Comment) {
+        let initialGroup: CardGroupSelection = if let group = AppServices.shared.comments.activeCardGroup(for: comment) {
+            .existing(group.id)
+        } else {
+            .none
+        }
         show(
             referenceText: comment.type.displayText,
             screenshotImagePath: comment.type.imagePath,
@@ -71,6 +83,7 @@ public final class FloatingEditorController: ObservableObject {
             commentType: comment.type,
             targetSessionID: comment.sessionID,
             targetStatus: comment.status,
+            targetGroup: initialGroup,
             successMessage: L10n.tr("Comment updated"),
             onSave: { newText, newAttachments in
                 AppServices.shared.comments.updateComment(
@@ -102,17 +115,23 @@ public final class FloatingEditorController: ObservableObject {
             commentType: .quickNote,
             targetSessionID: AppServices.shared.comments.appState.activeSessionID,
             targetStatus: .open,
+            targetGroup: .none,
             successMessage: L10n.tr("Quick note saved"),
             onSave: { text, attachments in
-                AppServices.shared.comments.createComment(
+                guard let created = AppServices.shared.comments.createComment(
                     type: .quickNote,
                     commentText: text,
                     source: "Quick Note",
                     appBundleID: nil,
                     attachments: attachments,
                     targetSessionID: self.targetSessionID,
-                    status: self.targetStatus
-                ) != nil
+                    status: self.targetStatus,
+                    group: self.targetGroup
+                ) else { return false }
+                if let groupID = created.groupID {
+                    CardGroupPreferences.lastUsedGroupID = groupID
+                }
+                return true
             }
         )
     }
@@ -208,6 +227,7 @@ public final class FloatingEditorController: ObservableObject {
         initialAttachments = []
         targetSessionID = nil
         targetStatus = .open
+        targetGroup = .none
         saveFeedbackTrigger = 0
         validationFeedbackTrigger = 0
         suppressClickOutside = false
@@ -258,6 +278,7 @@ public final class FloatingEditorController: ObservableObject {
         commentType: CommentType,
         targetSessionID: UUID?,
         targetStatus: CommentStatus = .open,
+        targetGroup: CardGroupSelection = .none,
         successMessage: String,
         onSave: @escaping (String, [String]) -> Bool
     ) {
@@ -276,6 +297,7 @@ public final class FloatingEditorController: ObservableObject {
         self.currentSuccessMessage = successMessage
         self.targetSessionID = targetSessionID
         self.targetStatus = targetStatus
+        self.targetGroup = targetGroup
         self.saveFeedbackTrigger = 0
         self.validationFeedbackTrigger = 0
 

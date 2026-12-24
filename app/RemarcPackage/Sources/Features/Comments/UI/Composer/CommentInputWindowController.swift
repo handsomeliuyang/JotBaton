@@ -33,8 +33,15 @@ public final class CommentInputController: NSObject, ObservableObject {
     @Published public var textResetToken = UUID()
     @Published public var currentText: String = ""
     @Published public var currentAttachments: [String] = []
-    @Published public var targetSessionID: UUID?
+    @Published public var targetSessionID: UUID? {
+        didSet {
+            if oldValue != targetSessionID {
+                targetGroup = .none
+            }
+        }
+    }
     @Published public var targetStatus: CommentStatus = .open
+    @Published public var targetGroup: CardGroupSelection = .none
     @Published public private(set) var saveFeedbackTrigger: Int = 0
     @Published public private(set) var validationFeedbackTrigger: Int = 0
     private var panel: NSPanel?
@@ -153,6 +160,7 @@ public final class CommentInputController: NSObject, ObservableObject {
         pendingExternalPageContext = nil
         self.targetSessionID = targetSessionID
         self.targetStatus = .open
+        self.targetGroup = .none
         currentText = ""
         currentAttachments = []
         saveFeedbackTrigger = 0
@@ -181,6 +189,7 @@ public final class CommentInputController: NSObject, ObservableObject {
         currentAttachments = []
         targetSessionID = nil
         targetStatus = .open
+        targetGroup = .none
         arrowEdge = nil
         screenshotSelectionRect = nil
         screenshotSourceBundleID = nil
@@ -496,6 +505,7 @@ public final class CommentInputController: NSObject, ObservableObject {
         let normalizedText = Comment.normalizedCommentText(text)
         let savedTargetSessionID = targetSessionID
         let savedTargetStatus = targetStatus
+        let savedTargetGroup = targetGroup
 
         if isScreenshotMode {
             // Re-entrant save or dismissal is refused outright. The
@@ -511,6 +521,7 @@ public final class CommentInputController: NSObject, ObservableObject {
                 sourceBundleID: screenshotSourceBundleID,
                 targetSessionID: savedTargetSessionID,
                 targetStatus: savedTargetStatus,
+                targetGroup: savedTargetGroup,
                 captureRect: screenshotSelectionRect,
                 anchorRect: panelAnchorRect,
                 panelFrame: panel?.frame,
@@ -567,7 +578,8 @@ public final class CommentInputController: NSObject, ObservableObject {
             webContext: webContext,
             regionElements: regionElements,
             targetSessionID: savedTargetSessionID,
-            status: savedTargetStatus
+            status: savedTargetStatus,
+            group: savedTargetGroup
         )
 
         guard let comment else {
@@ -576,6 +588,9 @@ public final class CommentInputController: NSObject, ObservableObject {
             ToastManager.shared.show(L10n.tr("Comment could not be saved"))
             triggerSaveFeedback(announcement: L10n.tr("Comment could not be saved"))
             return
+        }
+        if let groupID = comment.groupID {
+            CardGroupPreferences.lastUsedGroupID = groupID
         }
 
         if isChromium {
@@ -753,6 +768,7 @@ public final class CommentInputController: NSObject, ObservableObject {
         let sourceBundleID: String?
         let targetSessionID: UUID?
         let targetStatus: CommentStatus
+        let targetGroup: CardGroupSelection
         /// The TRUE capture rect.
         let captureRect: CGRect?
         /// What the fly animation starts from: the magnified rect when magnified.
@@ -810,12 +826,16 @@ public final class CommentInputController: NSObject, ObservableObject {
             webContext: webContext,
             regionElements: regionElements,
             targetSessionID: draft.targetSessionID,
-            status: draft.targetStatus
+            status: draft.targetStatus,
+            group: draft.targetGroup
         )
 
         captureTransaction = .concluding
         switch result {
         case .success(let comment):
+            if let groupID = comment.groupID {
+                CardGroupPreferences.lastUsedGroupID = groupID
+            }
             debugLog("CommentInputController: Screenshot comment durably saved (id=\(comment.id))")
             // The caller never touches the lease: finalize and restore are its only
             // owners and exactly one of them runs.

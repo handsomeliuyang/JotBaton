@@ -78,6 +78,13 @@ struct CommentInputView: View {
                     comment: nil
                 )
 
+                GroupPickerPill(
+                    selection: $controller.targetGroup,
+                    mode: .create,
+                    sessionID: controller.targetSessionID,
+                    comment: nil
+                )
+
                 Button(action: pickAttachmentImage) {
                     Image(systemName: "paperclip")
                         .font(.system(size: 12))

@@ -42,6 +42,8 @@ struct CommentCardView: View {
     @State private var showDeleteConfirmation: Bool = false
     @State private var isMoveDropdownOpen: Bool = false
     @State private var moveAnchorRef = AnchorViewRef()
+    @State private var isGroupDropdownOpen: Bool = false
+    @State private var groupAnchorRef = AnchorViewRef()
     @State private var isWebhookDropdownOpen: Bool = false
     @State private var webhookAnchorRef = AnchorViewRef()
     @State private var isResolvedExpanded = false
@@ -49,7 +51,11 @@ struct CommentCardView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var showActions: Bool {
-        isHovered || isFocused || showDeleteConfirmation || isMoveDropdownOpen || isWebhookDropdownOpen
+        isHovered || isFocused || showDeleteConfirmation || isMoveDropdownOpen || isGroupDropdownOpen || isWebhookDropdownOpen
+    }
+
+    private var activeCardGroup: CardGroup? {
+        persistence.activeCardGroup(for: comment)
     }
 
     private var enabledWebhooks: [Webhook] { settings.webhooks.filter(\.isEnabled) }
@@ -172,6 +178,46 @@ struct CommentCardView: View {
                 Label(L10n.tr("Move to\u{2026}"), systemImage: "folder")
             }
 
+            Menu {
+                let groupOptions = CardGroupMenu.options(
+                    for: comment.sessionID,
+                    persistence: persistence,
+                    includingGroupID: activeCardGroup?.id
+                )
+                ForEach(groupOptions) { option in
+                    Button {
+                        _ = CardGroupMenu.assign(comment, to: .existing(option.group.id))
+                    } label: {
+                        let label = "\(option.group.name) (\(option.unresolvedCount) · \(option.statusLabel))"
+                        if option.group.id == activeCardGroup?.id {
+                            Label(label, systemImage: "checkmark")
+                        } else {
+                            Text(label)
+                        }
+                    }
+                }
+
+                if !groupOptions.isEmpty {
+                    Divider()
+                }
+
+                Button {
+                    CardGroupMenu.promptNewGroupAndAssign(comment)
+                } label: {
+                    Label(L10n.tr("New Group\u{2026}"), systemImage: "plus")
+                }
+            } label: {
+                Label(L10n.tr("Add to group"), systemImage: "square.stack")
+            }
+
+            if activeCardGroup != nil {
+                Button {
+                    _ = CardGroupMenu.assign(comment, to: .none)
+                } label: {
+                    Label(L10n.tr("Remove from group"), systemImage: "rectangle.stack.badge.minus")
+                }
+            }
+
             Divider()
 
             Button {
@@ -224,6 +270,10 @@ struct CommentCardView: View {
                 .fixedSize()
             }
 
+            if showActions {
+                cardGroupButton(size: 20)
+            }
+
             if showsStatus {
                 StatusDotView(comment: comment, compact: true)
                     .fixedSize()
@@ -269,10 +319,41 @@ struct CommentCardView: View {
                 .fixedSize()
             }
 
+            if showActions {
+                cardGroupButton(size: 22)
+            }
+
             StatusDotView(comment: comment)
                 .fixedSize()
         }
         .frame(minHeight: 22)
+    }
+
+    private func cardGroupButton(size: CGFloat) -> some View {
+        let isGrouped = activeCardGroup != nil
+        let tooltip = activeCardGroup.map { L10n.tr("Group: \($0.name)") } ?? L10n.tr("Choose group")
+        return cardActionButton(
+            icon: "square.stack",
+            tooltip: tooltip,
+            tint: Color.remarcPrimary(for: colorScheme),
+            size: size,
+            emphasis: isGrouped ? .tinted : .neutral
+        ) {
+            if isGroupDropdownOpen {
+                DropdownPanelController.shared.dismiss()
+            } else {
+                isGroupDropdownOpen = true
+                CardGroupMenu.show(
+                    for: comment,
+                    anchor: groupAnchorRef,
+                    colorScheme: colorScheme,
+                    onDismiss: { isGroupDropdownOpen = false }
+                )
+            }
+        }
+        .overlay(DropdownAnchor(ref: groupAnchorRef).allowsHitTesting(false))
+        .accessibilityIdentifier("remarc.card.group")
+        .fixedSize()
     }
 
     private var sourceMetadata: some View {
@@ -416,10 +497,16 @@ struct CommentCardView: View {
             use24Hour: settings.timeFormat.use24Hour,
             now: now
         )
+        var text: String
         if let app = appDisplayName(for: comment) {
-            return "\(app) · \(date)"
+            text = "\(app) · \(date)"
+        } else {
+            text = date
         }
-        return date
+        if layout == .inline, let group = activeCardGroup {
+            text += " · \(group.name)"
+        }
+        return text
     }
 
     private func copyComment() {
