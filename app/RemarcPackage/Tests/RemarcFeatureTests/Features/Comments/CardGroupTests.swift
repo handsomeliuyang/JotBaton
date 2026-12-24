@@ -416,4 +416,133 @@ struct CardGroupTests {
         #expect(CommentListQuery.groupDrag(fromPayload: "remarc-group:not-a-uuid:open") == nil)
         #expect(CommentListQuery.groupDrag(fromPayload: "remarc-group:\(groupID.uuidString):unknown") == nil)
     }
+
+    // MARK: - 4.5 Grouped Markdown Export
+
+    @Test("Exporting ungrouped comments returns nil sections and keeps flat Markdown unchanged")
+    @MainActor
+    func exportWithoutGroupsIsUnchanged() {
+        let session = Session(name: "Work")
+        let c1 = makeComment("First", sessionID: session.id, createdAt: Date(timeIntervalSince1970: 1))
+        let c2 = makeComment("Second", sessionID: session.id, createdAt: Date(timeIntervalSince1970: 2))
+
+        #expect(CardGroupPolicy.sections(for: [c1, c2], groups: [], ungroupedTitle: "Ungrouped") == nil)
+
+        let baseline = ExportManager.shared.markdownForComments(
+            [c1, c2],
+            referenceStyle: .plain,
+            numberingStyle: .numbered,
+            commentPrefixStyle: .none,
+            dividerStyle: .blankLine,
+            dateFormat: .iso,
+            includeRemarkID: false,
+            includeSource: false,
+            includeDate: false,
+            includeStatus: false,
+            includeType: false
+        )
+        #expect(baseline == "1. First\n\n2. Second")
+    }
+
+    @Test("Exporting two groups plus loose cards orders groups by earliest member, puts Ungrouped last, and numbers continuously")
+    @MainActor
+    func exportTwoGroupsPlusUngrouped() throws {
+        let session = Session(name: "Work")
+        let gLate = CardGroup(sessionID: session.id, name: "Timing", createdAt: t0, updatedAt: t0)
+        let gEarly = CardGroup(sessionID: session.id, name: "Hero Image", createdAt: t0, updatedAt: t0)
+
+        let c1 = makeComment("Hero 1", sessionID: session.id, createdAt: Date(timeIntervalSince1970: 10), groupID: gEarly.id)
+        let cLoose = makeComment("Loose", sessionID: session.id, createdAt: Date(timeIntervalSince1970: 15), groupID: nil)
+        let c2 = makeComment("Timing 1", sessionID: session.id, createdAt: Date(timeIntervalSince1970: 20), groupID: gLate.id)
+        let c3 = makeComment("Hero 2", sessionID: session.id, createdAt: Date(timeIntervalSince1970: 30), groupID: gEarly.id)
+
+        let sections = try #require(
+            CardGroupPolicy.sections(
+                for: [c1, cLoose, c2, c3],
+                groups: [gLate, gEarly],
+                ungroupedTitle: "Ungrouped"
+            )
+        )
+        #expect(sections.map(\.title) == ["Hero Image", "Timing", "Ungrouped"])
+        #expect(sections[0].comments.map(\.commentText) == ["Hero 1", "Hero 2"])
+        #expect(sections[1].comments.map(\.commentText) == ["Timing 1"])
+        #expect(sections[2].comments.map(\.commentText) == ["Loose"])
+
+        let ordered = sections.flatMap(\.comments)
+        var titles: [UUID: String] = [:]
+        for section in sections {
+            if let title = section.title, let first = section.comments.first {
+                titles[first.id] = title
+            }
+        }
+
+        let markdown = ExportManager.shared.markdownForComments(
+            ordered,
+            referenceStyle: .plain,
+            numberingStyle: .numbered,
+            commentPrefixStyle: .none,
+            dividerStyle: .blankLine,
+            dateFormat: .iso,
+            includeRemarkID: false,
+            includeSource: false,
+            includeDate: false,
+            includeStatus: false,
+            includeType: false,
+            sectionTitles: titles
+        )
+        let expected = """
+        ## Hero Image
+
+        1. Hero 1
+
+        2. Hero 2
+
+        ## Timing
+
+        3. Timing 1
+
+        ## Ungrouped
+
+        4. Loose
+        """
+        #expect(markdown == expected)
+    }
+
+    @Test("Exporting a single group emits one heading and omits Ungrouped")
+    @MainActor
+    func exportSingleGroupOnly() throws {
+        let session = Session(name: "Work")
+        let group = CardGroup(sessionID: session.id, name: "Checkout", createdAt: t0, updatedAt: t0)
+        let c1 = makeComment("Item A", sessionID: session.id, createdAt: Date(timeIntervalSince1970: 1), groupID: group.id)
+        let c2 = makeComment("Item B", sessionID: session.id, createdAt: Date(timeIntervalSince1970: 2), groupID: group.id)
+
+        let sections = try #require(
+            CardGroupPolicy.sections(for: [c1, c2], groups: [group], ungroupedTitle: "Ungrouped")
+        )
+        #expect(sections.count == 1)
+        #expect(sections[0].title == "Checkout")
+
+        let markdown = ExportManager.shared.markdownForComments(
+            [c1, c2],
+            referenceStyle: .plain,
+            numberingStyle: .numbered,
+            commentPrefixStyle: .none,
+            dividerStyle: .blankLine,
+            dateFormat: .iso,
+            includeRemarkID: false,
+            includeSource: false,
+            includeDate: false,
+            includeStatus: false,
+            includeType: false,
+            sectionTitles: [c1.id: "Checkout"]
+        )
+        let expected = """
+        ## Checkout
+
+        1. Item A
+
+        2. Item B
+        """
+        #expect(markdown == expected)
+    }
 }

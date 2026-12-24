@@ -1,3 +1,4 @@
+import CoreLocalization
 import CorePlatform
 import FeatureCapture
 import FeatureComments
@@ -157,7 +158,12 @@ public final class ExportManager {
 
     // MARK: - Markdown Export
 
-    public func markdownForSession(_ session: Session, comments: [Comment], includeMetadata: Bool) -> String {
+    public func markdownForSession(
+        _ session: Session,
+        comments: [Comment],
+        includeMetadata: Bool,
+        sectionTitles: [UUID: String] = [:]
+    ) -> String {
         let settings = SettingsManager.shared
         let result = markdownForComments(
             comments,
@@ -174,7 +180,8 @@ public final class ExportManager {
             includeTime: settings.includeTime,
             use24Hour: settings.timeFormat.use24Hour,
             metadataDivider: settings.metadataDividerStyle,
-            layout: settings.clipboardLayout
+            layout: settings.clipboardLayout,
+            sectionTitles: sectionTitles
         )
         return result
     }
@@ -195,7 +202,8 @@ public final class ExportManager {
         includeTime: Bool = false,
         use24Hour: Bool = false,
         metadataDivider: MetadataDividerStyle = .pipe,
-        layout: ClipboardLayout? = nil
+        layout: ClipboardLayout? = nil,
+        sectionTitles: [UUID: String] = [:]
     ) -> String {
         formattedLines(
             comments,
@@ -212,7 +220,8 @@ public final class ExportManager {
             includeTime: includeTime,
             use24Hour: use24Hour,
             metadataDivider: metadataDivider,
-            layout: layout
+            layout: layout,
+            sectionTitles: sectionTitles
         ).map { $0.segments.map(\.text).joined() }.joined(separator: "\n")
     }
 
@@ -231,7 +240,8 @@ public final class ExportManager {
         includeTime: Bool = false,
         use24Hour: Bool = false,
         metadataDivider: MetadataDividerStyle = .pipe,
-        layout: ClipboardLayout? = nil
+        layout: ClipboardLayout? = nil,
+        sectionTitles: [UUID: String] = [:]
     ) -> [PreviewLine] {
         var output: [[PreviewSegment]] = []
         let commentPrefix = layout.map { ClipboardLayout.prefixText($0.commentPrefix) }
@@ -250,6 +260,13 @@ public final class ExportManager {
         }
 
         for (index, comment) in comments.enumerated() {
+            if let sectionTitle = sectionTitles[comment.id] {
+                if !output.isEmpty {
+                    output += textLines("")
+                }
+                output += textLines("## \(sectionTitle)")
+                output += textLines("")
+            }
             var fields: [ClipboardLayout.Field: [[PreviewSegment]]] = [:]
             if let reference = formatReference(comment, style: referenceStyle) {
                 let label: String
@@ -370,14 +387,17 @@ public final class ExportManager {
             }
             output += record
             if index < comments.count - 1 {
-                let divider: String
-                switch dividerStyle {
-                case .horizontalRule: divider = "---"
-                case .doubleLine: divider = "==="
-                case .dotted: divider = "···"
-                case .blankLine: divider = ""
+                let nextStartsSection = sectionTitles[comments[index + 1].id] != nil
+                if !nextStartsSection {
+                    let divider: String
+                    switch dividerStyle {
+                    case .horizontalRule: divider = "---"
+                    case .doubleLine: divider = "==="
+                    case .dotted: divider = "···"
+                    case .blankLine: divider = ""
+                    }
+                    output += textLines(divider, highlights: [.divider])
                 }
-                output += textLines(divider, highlights: [.divider])
             }
         }
         if !output.isEmpty, let suffix = layout?.exportSuffix, !suffix.isEmpty {
@@ -623,7 +643,13 @@ public final class ExportManager {
         comments: [Comment],
         format: OutputFormat
     ) -> ExportReceipt? {
-        copySessionToClipboard(session, comments: comments, format: format, to: NSPasteboard.general)
+        copySessionToClipboard(
+            session,
+            comments: comments,
+            format: format,
+            cardGroups: AppServices.shared.comments.appState.cardGroups,
+            to: NSPasteboard.general
+        )
     }
 
     @discardableResult
@@ -631,15 +657,35 @@ public final class ExportManager {
         _ session: Session,
         comments: [Comment],
         format: OutputFormat,
+        cardGroups: [CardGroup] = [],
         to pasteboard: any TextClipboardDestination
     ) -> ExportReceipt? {
         let snapshot = exportSnapshot(for: session, comments: comments)
+        var orderedSnapshot = snapshot
         let content: String
         let includeMetadata = SettingsManager.shared.includeMetadataInExport
 
         switch format {
         case .markdown:
-            content = markdownForSession(session, comments: snapshot, includeMetadata: includeMetadata)
+            var sectionTitles: [UUID: String] = [:]
+            if let sections = CardGroupPolicy.sections(
+                for: snapshot,
+                groups: cardGroups,
+                ungroupedTitle: L10n.tr("Ungrouped")
+            ) {
+                orderedSnapshot = sections.flatMap(\.comments)
+                for section in sections {
+                    if let title = section.title, let first = section.comments.first {
+                        sectionTitles[first.id] = title
+                    }
+                }
+            }
+            content = markdownForSession(
+                session,
+                comments: orderedSnapshot,
+                includeMetadata: includeMetadata,
+                sectionTitles: sectionTitles
+            )
         case .json:
             content = jsonForSession(session, comments: snapshot, includeMetadata: includeMetadata)
         }
@@ -649,8 +695,8 @@ public final class ExportManager {
             debugLog("ExportManager: Clipboard write failed")
             return nil
         }
-        debugLog("ExportManager: Copied \(snapshot.count) comments as \(format.label)")
-        return ExportReceipt(sessionID: session.id, comments: snapshot)
+        debugLog("ExportManager: Copied \(orderedSnapshot.count) comments as \(format.label)")
+        return ExportReceipt(sessionID: session.id, comments: orderedSnapshot)
     }
 
     @discardableResult

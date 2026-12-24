@@ -201,4 +201,60 @@ package enum CardGroupPolicy {
             _ = dissolve(groupID, state: &state, now: now)
         }
     }
+
+    // MARK: - Grouped Markdown Export Sections
+
+    package struct ExportSection: Equatable, Sendable {
+        package let title: String?
+        package let comments: [Comment]
+    }
+
+    /// Groups `comments` into ordered sections when at least one comment belongs to
+    /// an active group; returns `nil` when none are grouped so callers keep the
+    /// exact existing flat output.
+    package static func sections(
+        for comments: [Comment],
+        groups: [CardGroup],
+        ungroupedTitle: String
+    ) -> [ExportSection]? {
+        let activeGroupsByID = Dictionary(
+            groups.filter { !$0.isDeleted }.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        var groupedComments: [UUID: [Comment]] = [:]
+        var ungrouped: [Comment] = []
+
+        for comment in comments {
+            if let groupID = comment.groupID,
+               let group = activeGroupsByID[groupID],
+               group.sessionID == comment.sessionID {
+                groupedComments[groupID, default: []].append(comment)
+            } else {
+                ungrouped.append(comment)
+            }
+        }
+
+        guard !groupedComments.isEmpty else { return nil }
+
+        let sortedGroupIDs = groupedComments.keys.sorted { lhsID, rhsID in
+            let lhsMin = groupedComments[lhsID]?.map(\.createdAt).min() ?? .distantFuture
+            let rhsMin = groupedComments[rhsID]?.map(\.createdAt).min() ?? .distantFuture
+            if lhsMin != rhsMin { return lhsMin < rhsMin }
+            return lhsID.uuidString < rhsID.uuidString
+        }
+
+        var result: [ExportSection] = []
+        result.reserveCapacity(sortedGroupIDs.count + (ungrouped.isEmpty ? 0 : 1))
+        for groupID in sortedGroupIDs {
+            guard let group = activeGroupsByID[groupID],
+                  let members = groupedComments[groupID],
+                  !members.isEmpty else { continue }
+            result.append(ExportSection(title: group.name, comments: members))
+        }
+        if !ungrouped.isEmpty {
+            result.append(ExportSection(title: ungroupedTitle, comments: ungrouped))
+        }
+        return result
+    }
 }
