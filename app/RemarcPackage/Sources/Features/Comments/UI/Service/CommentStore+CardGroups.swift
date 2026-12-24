@@ -28,8 +28,9 @@ extension CommentStore {
         with commentIDs: [UUID],
         in targetSessionID: UUID? = nil
     ) -> CardGroup? {
-        let inferredSessionID = commentIDs.lazy
-            .compactMap { id in appState.comments.first(where: { $0.id == id && !$0.isDeleted })?.sessionID }
+        let comments = appState.comments
+        let inferredSessionID = commentIDs
+            .compactMap { id in comments.first(where: { $0.id == id && !$0.isDeleted })?.sessionID }
             .first
         guard let sessionID = targetSessionID ?? inferredSessionID ?? appState.activeSessionID else {
             return nil
