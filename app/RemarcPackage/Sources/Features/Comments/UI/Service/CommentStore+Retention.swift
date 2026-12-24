@@ -150,6 +150,10 @@ extension CommentStore {
             session.isDeleted && (session.deletedAt ?? .distantFuture) <= cutoff
         }
 
+        state.cardGroups.removeAll { group in
+            group.isDeleted && (group.deletedAt ?? .distantFuture) <= cutoff
+        }
+
         // A remaining comment, including unexpired history, may share an image.
         let referencedPaths = Set(state.comments.flatMap { comment in
             comment.attachments + [comment.type.imagePath].compactMap { $0 }

@@ -1,13 +1,14 @@
 import Foundation
 
 public enum CommentCompletionScope: Sendable {
-    case open, inProgress, allUnresolved
+    case open, inProgress, allUnresolved, explicit
 
     public func includes(_ status: CommentStatus) -> Bool {
         switch self {
         case .open: return status == .open
         case .inProgress: return status == .inProgress
         case .allUnresolved: return status != .resolved && status != .reusable
+        case .explicit: return status != .resolved
         }
     }
 }

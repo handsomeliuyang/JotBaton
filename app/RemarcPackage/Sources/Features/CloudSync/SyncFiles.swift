@@ -107,6 +107,7 @@ package struct SyncDeviceSnapshot: Codable, Equatable, Sendable {
         var canonical = state
         canonical.comments.sort { $0.id.uuidString < $1.id.uuidString }
         canonical.sessions.sort { $0.id.uuidString < $1.id.uuidString }
+        canonical.cardGroups.sort { $0.id.uuidString < $1.id.uuidString }
         var identity = (try? SyncIO.encode(canonical)) ?? Data()
         identity.append((try? SyncIO.encode(assets)) ?? Data())
         identity.append(Data(deviceName.utf8))
@@ -152,6 +153,22 @@ package struct SyncDeviceSnapshot: Codable, Equatable, Sendable {
             }
         }
 
+        if !op.prunedCardGroupIDs.isEmpty {
+            let pruned = Set(op.prunedCardGroupIDs)
+            next.state.cardGroups.removeAll { pruned.contains($0.id) }
+        }
+        if !op.upsertedCardGroups.isEmpty {
+            var indexByID = Dictionary(uniqueKeysWithValues: next.state.cardGroups.enumerated().map { ($0.element.id, $0.offset) })
+            for group in op.upsertedCardGroups {
+                if let idx = indexByID[group.id] {
+                    next.state.cardGroups[idx] = group
+                } else {
+                    indexByID[group.id] = next.state.cardGroups.count
+                    next.state.cardGroups.append(group)
+                }
+            }
+        }
+
         if let total = op.totalCommentsCreated {
             next.state.totalCommentsCreated = total
         }
@@ -178,9 +195,19 @@ package struct SyncDeviceOp: Codable, Equatable, Sendable {
     package var prunedCommentIDs: [UUID]
     package var upsertedSessions: [Session]
     package var prunedSessionIDs: [UUID]
+    package var upsertedCardGroups: [CardGroup]
+    package var prunedCardGroupIDs: [UUID]
     package var totalCommentsCreated: Int?
     package var upsertedAssets: [String: SyncAssetDescriptor]
     package var removedAssetPaths: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case formatVersion, deviceID, deviceName, seq, writtenAt
+        case upsertedComments, prunedCommentIDs
+        case upsertedSessions, prunedSessionIDs
+        case upsertedCardGroups, prunedCardGroupIDs
+        case totalCommentsCreated, upsertedAssets, removedAssetPaths
+    }
 
     package init(
         deviceID: UUID,
@@ -191,6 +218,8 @@ package struct SyncDeviceOp: Codable, Equatable, Sendable {
         prunedCommentIDs: [UUID] = [],
         upsertedSessions: [Session] = [],
         prunedSessionIDs: [UUID] = [],
+        upsertedCardGroups: [CardGroup] = [],
+        prunedCardGroupIDs: [UUID] = [],
         totalCommentsCreated: Int? = nil,
         upsertedAssets: [String: SyncAssetDescriptor] = [:],
         removedAssetPaths: [String] = []
@@ -203,9 +232,51 @@ package struct SyncDeviceOp: Codable, Equatable, Sendable {
         self.prunedCommentIDs = prunedCommentIDs
         self.upsertedSessions = upsertedSessions
         self.prunedSessionIDs = prunedSessionIDs
+        self.upsertedCardGroups = upsertedCardGroups
+        self.prunedCardGroupIDs = prunedCardGroupIDs
         self.totalCommentsCreated = totalCommentsCreated
         self.upsertedAssets = upsertedAssets
         self.removedAssetPaths = removedAssetPaths
+    }
+
+    package init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        formatVersion = try container.decodeIfPresent(Int.self, forKey: .formatVersion) ?? SyncFormat.currentVersion
+        deviceID = try container.decode(UUID.self, forKey: .deviceID)
+        deviceName = try container.decode(String.self, forKey: .deviceName)
+        seq = try container.decode(UInt64.self, forKey: .seq)
+        writtenAt = try container.decode(Date.self, forKey: .writtenAt)
+        upsertedComments = try container.decodeIfPresent([Comment].self, forKey: .upsertedComments) ?? []
+        prunedCommentIDs = try container.decodeIfPresent([UUID].self, forKey: .prunedCommentIDs) ?? []
+        upsertedSessions = try container.decodeIfPresent([Session].self, forKey: .upsertedSessions) ?? []
+        prunedSessionIDs = try container.decodeIfPresent([UUID].self, forKey: .prunedSessionIDs) ?? []
+        upsertedCardGroups = try container.decodeIfPresent([CardGroup].self, forKey: .upsertedCardGroups) ?? []
+        prunedCardGroupIDs = try container.decodeIfPresent([UUID].self, forKey: .prunedCardGroupIDs) ?? []
+        totalCommentsCreated = try container.decodeIfPresent(Int.self, forKey: .totalCommentsCreated)
+        upsertedAssets = try container.decodeIfPresent([String: SyncAssetDescriptor].self, forKey: .upsertedAssets) ?? [:]
+        removedAssetPaths = try container.decodeIfPresent([String].self, forKey: .removedAssetPaths) ?? []
+    }
+
+    package func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(formatVersion, forKey: .formatVersion)
+        try container.encode(deviceID, forKey: .deviceID)
+        try container.encode(deviceName, forKey: .deviceName)
+        try container.encode(seq, forKey: .seq)
+        try container.encode(writtenAt, forKey: .writtenAt)
+        try container.encode(upsertedComments, forKey: .upsertedComments)
+        try container.encode(prunedCommentIDs, forKey: .prunedCommentIDs)
+        try container.encode(upsertedSessions, forKey: .upsertedSessions)
+        try container.encode(prunedSessionIDs, forKey: .prunedSessionIDs)
+        if !upsertedCardGroups.isEmpty {
+            try container.encode(upsertedCardGroups, forKey: .upsertedCardGroups)
+        }
+        if !prunedCardGroupIDs.isEmpty {
+            try container.encode(prunedCardGroupIDs, forKey: .prunedCardGroupIDs)
+        }
+        try container.encodeIfPresent(totalCommentsCreated, forKey: .totalCommentsCreated)
+        try container.encode(upsertedAssets, forKey: .upsertedAssets)
+        try container.encode(removedAssetPaths, forKey: .removedAssetPaths)
     }
 
     /// Computes the minimal delta from `previous` to `next`, or `nil` when both
@@ -237,6 +308,19 @@ package struct SyncDeviceOp: Codable, Equatable, Sendable {
             .filter { nextSessions[$0] == nil }
             .sorted { $0.uuidString < $1.uuidString }
 
+        let prevGroups = Dictionary(previous.state.cardGroups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let nextGroups = Dictionary(next.state.cardGroups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+
+        var upsertedCardGroups: [CardGroup] = []
+        for group in next.state.cardGroups {
+            if prevGroups[group.id] != group {
+                upsertedCardGroups.append(group)
+            }
+        }
+        let prunedCardGroupIDs = prevGroups.keys
+            .filter { nextGroups[$0] == nil }
+            .sorted { $0.uuidString < $1.uuidString }
+
         let totalChanged: Int? = next.state.totalCommentsCreated != previous.state.totalCommentsCreated
             ? next.state.totalCommentsCreated
             : nil
@@ -253,6 +337,8 @@ package struct SyncDeviceOp: Codable, Equatable, Sendable {
             || !prunedCommentIDs.isEmpty
             || !upsertedSessions.isEmpty
             || !prunedSessionIDs.isEmpty
+            || !upsertedCardGroups.isEmpty
+            || !prunedCardGroupIDs.isEmpty
             || totalChanged != nil
             || !upsertedAssets.isEmpty
             || !removedAssetPaths.isEmpty
@@ -269,6 +355,8 @@ package struct SyncDeviceOp: Codable, Equatable, Sendable {
             prunedCommentIDs: prunedCommentIDs,
             upsertedSessions: upsertedSessions,
             prunedSessionIDs: prunedSessionIDs,
+            upsertedCardGroups: upsertedCardGroups,
+            prunedCardGroupIDs: prunedCardGroupIDs,
             totalCommentsCreated: totalChanged,
             upsertedAssets: upsertedAssets,
             removedAssetPaths: removedAssetPaths
@@ -282,7 +370,8 @@ package struct SyncDeviceOp: Codable, Equatable, Sendable {
 package enum SyncProjection {
     package static func make(_ state: AppState) -> AppState {
         var projection = AppState(sessions: state.sessions, comments: state.comments, activeSessionID: nil,
-                                  totalCommentsCreated: state.totalCommentsCreated, orphanedImages: [], unknownFields: [:])
+                                  totalCommentsCreated: state.totalCommentsCreated, orphanedImages: [],
+                                  cardGroups: state.cardGroups, unknownFields: [:])
         for index in projection.sessions.indices {
             projection.sessions[index].emptySince = nil
             projection.sessions[index].unknownFields.removeValue(forKey: "claudeCodeSessionId")
@@ -763,6 +852,7 @@ package enum SyncCloud {
     private static func isValidSnapshot(_ snap: SyncDeviceSnapshot) -> Bool {
         Set(snap.state.comments.map(\.id)).count == snap.state.comments.count
             && Set(snap.state.sessions.map(\.id)).count == snap.state.sessions.count
+            && Set(snap.state.cardGroups.map(\.id)).count == snap.state.cardGroups.count
     }
 }
 

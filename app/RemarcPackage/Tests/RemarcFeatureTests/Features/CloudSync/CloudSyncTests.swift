@@ -271,6 +271,106 @@ struct SyncMergeTests {
         #expect(onAResult.state.sessions.first { $0.id == session.id }?.sortIndex == 2)
         #expect(onBResult.state.sessions.first { $0.id == session.id }?.sortIndex == 2)
     }
+
+    @Test func cardGroupsAndGroupIDSyncMergeAndProjectCorrectly() {
+        let otherSession = Session(name: "Other")
+        let group = CardGroup(sessionID: session.id, name: "Launch", createdAt: t0, updatedAt: t0)
+        var baseComment = comment("Task")
+        baseComment.groupID = group.id
+        let base = AppState(
+            sessions: [session, otherSession],
+            comments: [baseComment],
+            totalCommentsCreated: 1,
+            cardGroups: [group]
+        )
+
+        // SyncProjection.make preserves cardGroups.
+        #expect(SyncProjection.make(base).cardGroups == [group])
+
+        // Moving session and clearing groupID travel together in the `.session` field group.
+        var movedOnA = base
+        movedOnA.comments[0].sessionID = otherSession.id
+        movedOnA.comments[0].groupID = nil
+        movedOnA.comments[0].updatedAt = t0.addingTimeInterval(10)
+        let movedMerged = converge(base: base, a: movedOnA, b: base)
+        #expect(movedMerged.state.comments[0].sessionID == otherSession.id)
+        #expect(movedMerged.state.comments[0].groupID == nil)
+
+        // Concurrent group rename converges according to localWinsTie (macB > macA).
+        var renameA = base
+        renameA.cardGroups[0].name = "Name A"
+        renameA.cardGroups[0].updatedAt = t0.addingTimeInterval(10)
+        var renameB = base
+        renameB.cardGroups[0].name = "Name B"
+        renameB.cardGroups[0].updatedAt = t0.addingTimeInterval(15)
+        let onA = SyncMerge.merge(
+            base: SyncProjection.make(base),
+            local: renameA,
+            remote: SyncProjection.make(renameB),
+            localWinsTie: macA.uuidString > macB.uuidString,
+            remoteName: "B",
+            now: t0
+        ).state
+        let onB = SyncMerge.merge(
+            base: SyncProjection.make(base),
+            local: renameB,
+            remote: SyncProjection.make(renameA),
+            localWinsTie: macB.uuidString > macA.uuidString,
+            remoteName: "A",
+            now: t0
+        ).state
+        #expect(onA.cardGroups.first { $0.id == group.id }?.name == "Name B")
+        #expect(onB.cardGroups.first { $0.id == group.id }?.name == "Name B")
+
+        // Deletion on one Mac beats an unrelated rename on the other.
+        var deletedOnB = base
+        deletedOnB.cardGroups[0].isDeleted = true
+        deletedOnB.cardGroups[0].deletedAt = t0.addingTimeInterval(20)
+        let deletedMerged = SyncMerge.merge(
+            base: SyncProjection.make(base),
+            local: renameA,
+            remote: SyncProjection.make(deletedOnB),
+            localWinsTie: true,
+            remoteName: "B",
+            now: t0
+        ).state
+        #expect(deletedMerged.cardGroups.first { $0.id == group.id }?.isDeleted == true)
+    }
+
+    @Test func legacyRemoteProjectionWithoutCardGroupsPreservesLocalGroupAndGroupID() {
+        let legacyComment = comment("Shared")
+        let base = state([legacyComment])
+
+        let group = CardGroup(sessionID: session.id, name: "Local Group", createdAt: t0, updatedAt: t0)
+        var groupedComment = legacyComment
+        groupedComment.groupID = group.id
+        groupedComment.updatedAt = t0.addingTimeInterval(10)
+        let local = AppState(
+            sessions: [session],
+            comments: [groupedComment],
+            totalCommentsCreated: 1,
+            cardGroups: [group]
+        )
+
+        // Remote is an older build: no cardGroups, no groupID, edited only commentText.
+        var remoteComment = legacyComment
+        remoteComment.commentText = "Edited on older Mac"
+        remoteComment.updatedAt = t0.addingTimeInterval(20)
+        let remote = state([remoteComment])
+
+        let merged = SyncMerge.merge(
+            base: SyncProjection.make(base),
+            local: local,
+            remote: SyncProjection.make(remote),
+            localWinsTie: false,
+            remoteName: "Older Mac",
+            now: t0
+        ).state
+
+        #expect(merged.cardGroups == [group])
+        #expect(merged.comments.first?.groupID == group.id)
+        #expect(merged.comments.first?.commentText == "Edited on older Mac")
+    }
 }
 
 @Suite("Sync image files")

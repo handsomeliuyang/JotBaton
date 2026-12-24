@@ -2,6 +2,9 @@ import Foundation
 
 package enum HistoryRestorationPolicy {
     package static func reopen(_ comment: inout Comment, to sessionID: UUID, now: Date) {
+        if comment.sessionID != sessionID {
+            comment.groupID = nil
+        }
         comment.isDeleted = false
         comment.deletedAt = nil
         comment.sessionID = sessionID

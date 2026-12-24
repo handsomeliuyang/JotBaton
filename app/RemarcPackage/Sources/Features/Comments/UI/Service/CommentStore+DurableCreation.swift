@@ -32,7 +32,8 @@ extension CommentStore {
         regionElements: [WebContext]? = nil,
         targetSessionID: UUID? = nil,
         customTitle: String? = nil,
-        status: CommentStatus = .open
+        status: CommentStatus = .open,
+        group: CardGroupSelection = .none
     ) async -> Result<Comment, PersistenceError> {
 
         guard CommentSavePolicy.allowsSave(
@@ -90,6 +91,9 @@ extension CommentStore {
         // the encoded document and the merge resolves it by max, so incrementing
         // after the write would diverge memory from disk.
         candidate.totalCommentsCreated += 1
+        if group != .none {
+            CardGroupPolicy.applySelection(group, to: comment.id, in: sessionID, state: &candidate, now: now)
+        }
 
         pinnedSessionIDs.insert(sessionID)
 

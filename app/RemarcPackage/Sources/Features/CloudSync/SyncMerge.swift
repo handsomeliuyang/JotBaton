@@ -52,6 +52,10 @@ package enum SyncMerge {
                                     id: \.id, isDeleted: \.isDeleted) { base, local, remote in
             mergeSession(base: base, local: local, remote: remote, localWinsTie: localWinsTie)
         }
+        result.cardGroups = mergeList(base: base?.cardGroups, local: local.cardGroups, remote: remote.cardGroups,
+                                      id: \.id, isDeleted: \.isDeleted) { base, local, remote in
+            mergeCardGroup(base: base, local: local, remote: remote, localWinsTie: localWinsTie)
+        }
         result.totalCommentsCreated = max(local.totalCommentsCreated, remote.totalCommentsCreated)
         foldInboxes(&result, now: now)
         return Result(state: result, conflicts: conflicts)
@@ -79,10 +83,14 @@ package enum SyncMerge {
             $0.resolvedBy = $1.resolvedBy
             $0.resolvedAt = $1.resolvedAt
         }),
-        Group(field: .session, equal: { $0.sessionID == $1.sessionID }, copy: { $0.sessionID = $1.sessionID }),
+        Group(field: .session, equal: { $0.sessionID == $1.sessionID && $0.groupID == $1.groupID }, copy: {
+            $0.sessionID = $1.sessionID
+            $0.groupID = $1.groupID
+        }),
         Group(field: nil, equal: {
             $0.type == $1.type && $0.attachments == $1.attachments && $0.webContext == $1.webContext
                 && $0.regionElements == $1.regionElements && $0.source == $1.source && $0.appBundleID == $1.appBundleID
+                && $0.unknownFields == $1.unknownFields
         }, copy: {
             $0.type = $1.type
             $0.attachments = $1.attachments
@@ -90,6 +98,7 @@ package enum SyncMerge {
             $0.regionElements = $1.regionElements
             $0.source = $1.source
             $0.appBundleID = $1.appBundleID
+            $0.unknownFields = $1.unknownFields
         }),
     ]
 
@@ -136,6 +145,17 @@ package enum SyncMerge {
         return out
     }
 
+    // MARK: - Card Groups
+
+    private static func mergeCardGroup(base: CardGroup?, local: CardGroup, remote: CardGroup, localWinsTie: Bool) -> CardGroup {
+        var out = local
+        take(\.name, base: base, local: local, remote: remote, into: &out, localWinsTie: localWinsTie)
+        take(\.unknownFields, base: base, local: local, remote: remote, into: &out, localWinsTie: localWinsTie)
+        mergeDeletion(\.isDeleted, \.deletedAt, base: base, local: local, remote: remote, into: &out)
+        out.updatedAt = max(local.updatedAt, remote.updatedAt)
+        return out
+    }
+
     /// Two Macs that each captured into an empty inbox create two inbox sessions.
     /// Every Mac keeps the same one and moves the other's tasks into it.
     private static func foldInboxes(_ state: inout AppState, now: Date) {
@@ -144,6 +164,19 @@ package enum SyncMerge {
         let folded = Set(inboxes.map(\.id)).subtracting([keeper.id])
         for index in state.comments.indices where folded.contains(state.comments[index].sessionID) {
             state.comments[index].sessionID = keeper.id
+        }
+        for index in state.cardGroups.indices where folded.contains(state.cardGroups[index].sessionID) {
+            let group = state.cardGroups[index]
+            state.cardGroups[index] = CardGroup(
+                id: group.id,
+                sessionID: keeper.id,
+                name: group.name,
+                createdAt: group.createdAt,
+                updatedAt: group.updatedAt,
+                isDeleted: group.isDeleted,
+                deletedAt: group.deletedAt,
+                unknownFields: group.unknownFields
+            )
         }
         for index in state.sessions.indices where folded.contains(state.sessions[index].id) && !state.sessions[index].isDeleted {
             state.sessions[index].isDeleted = true

@@ -20,6 +20,9 @@ public struct Comment: Codable, Identifiable, Equatable, Sendable {
     public var attachments: [String]
     public var webContext: WebContext?
     public var regionElements: [WebContext]?
+    public var groupID: UUID?
+    /// Keys written by newer builds, carried through untouched.
+    public var unknownFields: [String: JSONValue]
 
     public init(
         id: UUID = UUID(),
@@ -39,7 +42,9 @@ public struct Comment: Codable, Identifiable, Equatable, Sendable {
         attachments: [String] = [],
         webContext: WebContext? = nil,
         regionElements: [WebContext]? = nil,
-        customTitle: String? = nil
+        customTitle: String? = nil,
+        groupID: UUID? = nil,
+        unknownFields: [String: JSONValue] = [:]
     ) {
         self.id = id
         self.type = type
@@ -59,6 +64,76 @@ public struct Comment: Codable, Identifiable, Equatable, Sendable {
         self.attachments = attachments
         self.webContext = webContext
         self.regionElements = regionElements
+        self.groupID = groupID
+        self.unknownFields = unknownFields
+    }
+
+    // MARK: - Backward-Compatible Codable
+
+    private enum CodingKeys: String, CodingKey {
+        case id, type, commentText, customTitle, source, appBundleID
+        case createdAt, updatedAt, sessionID, isDeleted, deletedAt
+        case status, resolutionSummary, resolvedBy, resolvedAt
+        case attachments, webContext, regionElements, groupID
+    }
+
+    private static let modelledKeys: Set<String> = [
+        "id", "type", "commentText", "customTitle", "source", "appBundleID",
+        "createdAt", "updatedAt", "sessionID", "isDeleted", "deletedAt",
+        "status", "resolutionSummary", "resolvedBy", "resolvedAt",
+        "attachments", "webContext", "regionElements", "groupID",
+    ]
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        type = try container.decode(CommentType.self, forKey: .type)
+        commentText = try container.decode(String.self, forKey: .commentText)
+        customTitle = try container.decodeIfPresent(String.self, forKey: .customTitle)
+        source = try container.decode(String.self, forKey: .source)
+        appBundleID = try container.decodeIfPresent(String.self, forKey: .appBundleID)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        sessionID = try container.decode(UUID.self, forKey: .sessionID)
+        isDeleted = try container.decode(Bool.self, forKey: .isDeleted)
+        deletedAt = try container.decodeIfPresent(Date.self, forKey: .deletedAt)
+        status = try container.decode(CommentStatus.self, forKey: .status)
+        resolutionSummary = try container.decodeIfPresent(String.self, forKey: .resolutionSummary)
+        resolvedBy = try container.decodeIfPresent(String.self, forKey: .resolvedBy)
+        resolvedAt = try container.decodeIfPresent(Date.self, forKey: .resolvedAt)
+        attachments = try container.decode([String].self, forKey: .attachments)
+        webContext = try container.decodeIfPresent(WebContext.self, forKey: .webContext)
+        regionElements = try container.decodeIfPresent([WebContext].self, forKey: .regionElements)
+        groupID = try container.decodeIfPresent(UUID.self, forKey: .groupID)
+
+        let dynamic = try decoder.container(keyedBy: DynamicCodingKey.self)
+        unknownFields = dynamic.unknownFields(besides: Self.modelledKeys)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(type, forKey: .type)
+        try container.encode(commentText, forKey: .commentText)
+        try container.encodeIfPresent(customTitle, forKey: .customTitle)
+        try container.encode(source, forKey: .source)
+        try container.encodeIfPresent(appBundleID, forKey: .appBundleID)
+        try container.encode(createdAt, forKey: .createdAt)
+        try container.encode(updatedAt, forKey: .updatedAt)
+        try container.encode(sessionID, forKey: .sessionID)
+        try container.encode(isDeleted, forKey: .isDeleted)
+        try container.encodeIfPresent(deletedAt, forKey: .deletedAt)
+        try container.encode(status, forKey: .status)
+        try container.encodeIfPresent(resolutionSummary, forKey: .resolutionSummary)
+        try container.encodeIfPresent(resolvedBy, forKey: .resolvedBy)
+        try container.encodeIfPresent(resolvedAt, forKey: .resolvedAt)
+        try container.encode(attachments, forKey: .attachments)
+        try container.encodeIfPresent(webContext, forKey: .webContext)
+        try container.encodeIfPresent(regionElements, forKey: .regionElements)
+        try container.encodeIfPresent(groupID, forKey: .groupID)
+
+        var dynamic = encoder.container(keyedBy: DynamicCodingKey.self)
+        try dynamic.encodeUnknownFields(unknownFields, skipping: Self.modelledKeys)
     }
 
     // MARK: - Short ID

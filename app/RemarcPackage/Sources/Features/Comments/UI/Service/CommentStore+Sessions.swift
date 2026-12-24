@@ -145,6 +145,7 @@ extension CommentStore {
         }
         appState.sessions.removeAll { $0.id == id }
         appState.comments.removeAll { $0.sessionID == id }
+        appState.cardGroups.removeAll { $0.sessionID == id }
         scheduleSave()
     }
 

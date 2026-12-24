@@ -6,6 +6,7 @@ public struct AppState: Codable, Sendable, Equatable {
     public var activeSessionID: UUID?
     public var totalCommentsCreated: Int
     public var orphanedImages: [OrphanedImage]
+    public var cardGroups: [CardGroup]
     /// Document-level keys written by a newer app version.
     /// Carried through untouched so this build cannot delete them.
     public var unknownFields: [String: JSONValue]
@@ -16,6 +17,7 @@ public struct AppState: Codable, Sendable, Equatable {
         activeSessionID: UUID? = nil,
         totalCommentsCreated: Int = 0,
         orphanedImages: [OrphanedImage] = [],
+        cardGroups: [CardGroup] = [],
         unknownFields: [String: JSONValue] = [:]
     ) {
         self.sessions = sessions
@@ -23,6 +25,7 @@ public struct AppState: Codable, Sendable, Equatable {
         self.activeSessionID = activeSessionID
         self.totalCommentsCreated = totalCommentsCreated
         self.orphanedImages = orphanedImages
+        self.cardGroups = cardGroups
         self.unknownFields = unknownFields
     }
 
@@ -40,7 +43,7 @@ public struct AppState: Codable, Sendable, Equatable {
     // MARK: - Backward-Compatible Codable
 
     private enum CodingKeys: String, CodingKey {
-        case sessions, comments, activeSessionID, totalCommentsCreated, orphanedImages
+        case sessions, comments, activeSessionID, totalCommentsCreated, orphanedImages, cardGroups
         // Legacy keys for reading old data
         case stacks, activeStackID
     }
@@ -48,7 +51,7 @@ public struct AppState: Codable, Sendable, Equatable {
     /// Every key this build claims. Anything else, including the retired
     /// `transcriptions` archive, is preserved verbatim.
     private static let modelledKeys: Set<String> = [
-        "sessions", "comments", "activeSessionID", "totalCommentsCreated", "orphanedImages",
+        "sessions", "comments", "activeSessionID", "totalCommentsCreated", "orphanedImages", "cardGroups",
         // Legacy names are modelled too: they are read, and deliberately not
         // written back, so they must not be resurrected as "unknown".
         "stacks", "activeStackID",
@@ -75,6 +78,7 @@ public struct AppState: Codable, Sendable, Equatable {
         }
 
         orphanedImages = try container.decodeIfPresent([OrphanedImage].self, forKey: .orphanedImages) ?? []
+        cardGroups = try container.decodeIfPresent([CardGroup].self, forKey: .cardGroups) ?? []
 
         let dynamic = try decoder.container(keyedBy: DynamicCodingKey.self)
         unknownFields = dynamic.unknownFields(besides: Self.modelledKeys)
@@ -88,6 +92,9 @@ public struct AppState: Codable, Sendable, Equatable {
         try container.encode(totalCommentsCreated, forKey: .totalCommentsCreated)
         if !orphanedImages.isEmpty {
             try container.encode(orphanedImages, forKey: .orphanedImages)
+        }
+        if !cardGroups.isEmpty {
+            try container.encode(cardGroups, forKey: .cardGroups)
         }
 
         var dynamic = encoder.container(keyedBy: DynamicCodingKey.self)

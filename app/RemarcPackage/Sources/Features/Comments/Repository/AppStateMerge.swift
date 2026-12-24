@@ -35,6 +35,10 @@ package enum AppStateMerge {
             base: base.orphanedImages, ours: ours.orphanedImages, theirs: theirs.orphanedImages,
             id: \.id, equal: { $0 == $1 }
         )
+        result.cardGroups = mergeEntities(
+            base: base.cardGroups, ours: ours.cardGroups, theirs: theirs.cardGroups,
+            id: \.id, equal: { $0 == $1 }, combine: mergeCardGroup
+        )
 
         // Scalars: keep ours when we changed it, otherwise take theirs.
         if ours.activeSessionID == base.activeSessionID {
@@ -74,6 +78,28 @@ package enum AppStateMerge {
         pick(\.attachments)
         pick(\.webContext)
         pick(\.regionElements)
+        pick(\.groupID)
+        pick(\.unknownFields)
+        return out
+    }
+
+    /// Per-field merge for a card group, keeping deletion sticky like sessions.
+    private static func mergeCardGroup(base: CardGroup, ours: CardGroup, theirs: CardGroup) -> CardGroup {
+        var out = ours
+        func pick<V: Equatable>(_ kp: WritableKeyPath<CardGroup, V>) {
+            if ours[keyPath: kp] == base[keyPath: kp] {
+                out[keyPath: kp] = theirs[keyPath: kp]
+            }
+        }
+        pick(\.name)
+        pick(\.updatedAt)
+        pick(\.isDeleted)
+        pick(\.deletedAt)
+        pick(\.unknownFields)
+        if theirs.isDeleted || ours.isDeleted {
+            out.isDeleted = true
+            out.deletedAt = ours.deletedAt ?? theirs.deletedAt
+        }
         return out
     }
 

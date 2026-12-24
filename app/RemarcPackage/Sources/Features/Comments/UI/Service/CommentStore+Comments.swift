@@ -35,7 +35,7 @@ extension CommentStore {
     }
 
     @discardableResult
-    public func createComment(type: CommentType, commentText: String, source: String, appBundleID: String?, attachments: [String] = [], webContext: WebContext? = nil, regionElements: [WebContext]? = nil, targetSessionID: UUID? = nil, customTitle: String? = nil, status: CommentStatus = .open) -> Comment? {
+    public func createComment(type: CommentType, commentText: String, source: String, appBundleID: String?, attachments: [String] = [], webContext: WebContext? = nil, regionElements: [WebContext]? = nil, targetSessionID: UUID? = nil, customTitle: String? = nil, status: CommentStatus = .open, group: CardGroupSelection = .none) -> Comment? {
         guard CommentSavePolicy.allowsSave(
             type: type,
             commentText: commentText,
@@ -80,11 +80,15 @@ extension CommentStore {
 
         appState.comments.append(comment)
         appState.totalCommentsCreated += 1
+        if group != .none {
+            CardGroupPolicy.applySelection(group, to: comment.id, in: sessionID, state: &appState, now: now)
+        }
+        let stored = appState.comments.first(where: { $0.id == comment.id }) ?? comment
 
         scheduleSave()
-        debugLog("CommentStore: Created comment \(comment.shortID) (total: \(appState.totalCommentsCreated))")
-        onCommentChange(.commentCreated,  comment)
-        return comment
+        debugLog("CommentStore: Created comment \(stored.shortID) (total: \(appState.totalCommentsCreated))")
+        onCommentChange(.commentCreated,  stored)
+        return stored
     }
 
     @discardableResult
@@ -222,10 +226,17 @@ extension CommentStore {
 
     public func moveComment(_ id: UUID, to sessionID: UUID) {
         guard let index = appState.comments.firstIndex(where: { $0.id == id }) else { return }
-        appState.comments[index].sessionID = sessionID
-        appState.comments[index].updatedAt = Date()
+        let now = Date()
+        let beforeByID = snapshotCommentsByID()
+        if appState.comments[index].sessionID != sessionID {
+            CardGroupPolicy.remove([id], state: &appState, now: now)
+        }
+        if let updatedIndex = appState.comments.firstIndex(where: { $0.id == id }) {
+            appState.comments[updatedIndex].sessionID = sessionID
+            appState.comments[updatedIndex].updatedAt = now
+        }
         scheduleSave()
-        onCommentChange(.commentUpdated,  appState.comments[index])
+        notifyUpdatedComments(comparedTo: beforeByID, alwaysInclude: [id])
     }
 
     public func resolveComment(_ id: UUID, summary: String, resolvedBy: String) {
@@ -255,14 +266,20 @@ extension CommentStore {
     }
 
     public func setCommentStatus(_ id: UUID, to status: CommentStatus) {
-        guard let index = appState.comments.firstIndex(where: { $0.id == id }) else { return }
+        guard applyCommentStatus(id, to: status, now: Date()) != nil else { return }
+        scheduleSave()
+    }
+
+    @discardableResult
+    func applyCommentStatus(_ id: UUID, to status: CommentStatus, now: Date) -> CommentStatus? {
+        guard let index = appState.comments.firstIndex(where: { $0.id == id }) else { return nil }
         let previousStatus = appState.comments[index].status
         appState.comments[index].status = status
-        appState.comments[index].updatedAt = Date()
+        appState.comments[index].updatedAt = now
         if status == .resolved {
             // Set resolvedAt if not already set (for timed auto-delete)
             if appState.comments[index].resolvedAt == nil {
-                appState.comments[index].resolvedAt = Date()
+                appState.comments[index].resolvedAt = now
             }
         } else {
             // Clear resolution metadata when moving away from resolved
@@ -270,7 +287,6 @@ extension CommentStore {
             appState.comments[index].resolvedBy = nil
             appState.comments[index].resolvedAt = nil
         }
-        scheduleSave()
         debugLog("CommentStore: Set comment \(id) status to \(status.rawValue)")
 
         if previousStatus != status {
@@ -284,6 +300,7 @@ extension CommentStore {
         if status == .resolved {
             autoDeleteResolvedCommentIfImmediate(id)
         }
+        return previousStatus
     }
 
     /// The receipt pins the exact completed versions and original states for Undo.

@@ -163,4 +163,42 @@ final class UnknownFieldPreservationTests: XCTestCase {
         )
         XCTAssertEqual(raw["totalCommentsCreated"] as? Int, 7)
     }
+
+    func testCommentAndCardGroupUnknownFieldsSurviveRoundTrip() throws {
+        let raw = try roundTrip("""
+        {
+          "sessions": [{
+            "id": "11111111-1111-1111-1111-111111111111",
+            "name": "proj", "createdAt": 807824960.0,
+            "isDeleted": false, "isAutoDismissed": false
+          }],
+          "cardGroups": [{
+            "id": "44444444-4444-4444-4444-444444444444",
+            "sessionID": "11111111-1111-1111-1111-111111111111",
+            "name": "Group",
+            "createdAt": 807824960.0,
+            "updatedAt": 807824960.0,
+            "isDeleted": false,
+            "futureGroupFlag": true
+          }],
+          "comments": [{
+            "id": "33333333-3333-3333-3333-333333333333",
+            "type": { "quickNote": {} }, "commentText": "Note",
+            "source": "Editor", "createdAt": 807824960.0, "updatedAt": 807824960.0,
+            "sessionID": "11111111-1111-1111-1111-111111111111",
+            "isDeleted": false, "status": "open", "attachments": [],
+            "groupID": "44444444-4444-4444-4444-444444444444",
+            "futureField": { "a": 1 }
+          }],
+          "totalCommentsCreated": 1
+        }
+        """)
+        let comment = try XCTUnwrap((raw["comments"] as? [[String: Any]])?.first)
+        let futureField = try XCTUnwrap(comment["futureField"] as? [String: Any])
+        XCTAssertEqual(futureField["a"] as? Int, 1)
+        XCTAssertEqual(comment["groupID"] as? String, "44444444-4444-4444-4444-444444444444")
+
+        let group = try XCTUnwrap((raw["cardGroups"] as? [[String: Any]])?.first)
+        XCTAssertEqual(group["futureGroupFlag"] as? Bool, true)
+    }
 }
